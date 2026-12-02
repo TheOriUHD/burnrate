@@ -11,6 +11,8 @@ wake = threading.Event()
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="poll")
 _busy = set()
 _busy_lock = threading.Lock()
+NET_RETRY_AFTER = 60   # seconds until the next try after a network error
+NET_RETRIES = 5        # quick tries before the normal backoff takes over
 
 
 # ---------------------------------------------------------------- accounts
@@ -77,6 +79,7 @@ def poll(aid):
         _busy.add(aid)
     s = st(aid)
     s["last_try"] = core.now()
+    net_error = False
     try:
         row = account(aid)
         if not row:
@@ -93,12 +96,18 @@ def poll(aid):
         store(aid, snap)
         s.update(last_ok=core.now(), error=None, fails=0)
     except Exception as e:
+        # DNS failures, refused or reset connections and timeouts: the network is not up yet (after a power
+        # cut everything starts at once) or blipped. HTTP errors are answers from the provider and back off.
+        net_error = isinstance(e, OSError)
         log_error(aid, f"{type(e).__name__}: {e}" if not isinstance(e, RuntimeError) else str(e))
         if not isinstance(e, (RuntimeError, core.HttpError, OSError, ValueError, KeyError)):
             traceback.print_exc()
     finally:
-        base = row.get("interval") if row and row.get("interval") else core.setting("interval")
-        s["next"] = core.now() + int(base) * (min(2 ** s["fails"], 12) if s["fails"] else 1)
+        base = int(row.get("interval") if row and row.get("interval") else core.setting("interval"))
+        if net_error and s["fails"] <= NET_RETRIES:
+            s["next"] = core.now() + min(NET_RETRY_AFTER, base)
+        else:
+            s["next"] = core.now() + base * (min(2 ** s["fails"], 12) if s["fails"] else 1)
         with _busy_lock:
             _busy.discard(aid)
 

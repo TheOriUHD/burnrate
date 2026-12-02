@@ -209,3 +209,35 @@ class Engine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PollRetry(unittest.TestCase):
+    """A network error (DNS not up yet after a power cut) is retried after a minute, an HTTP error backs off."""
+
+    def setUp(self):
+        core.init()
+        with core.db() as c:
+            self.aid = c.execute("INSERT INTO accounts(provider,label,options) VALUES('claude','r','{}')").lastrowid
+        self.saved = (core.creds, REGISTRY["claude"].fetch)
+        core.creds = lambda aid: {"token": "x"}
+
+    def tearDown(self):
+        core.creds, REGISTRY["claude"].fetch = self.saved
+
+    def _fail_with(self, exc):
+        def fetch(acc):
+            raise exc
+        REGISTRY["claude"].fetch = fetch
+        engine.poll(self.aid)
+        return engine.st(self.aid)["next"] - core.now()
+
+    def test_dns_failure_retries_after_a_minute(self):
+        import urllib.error
+        err = urllib.error.URLError(OSError(-3, "Temporary failure in name resolution"))
+        for _ in range(engine.NET_RETRIES):
+            self.assertLessEqual(self._fail_with(err), engine.NET_RETRY_AFTER)
+        # after the quick tries the normal backoff applies again
+        self.assertGreater(self._fail_with(err), engine.NET_RETRY_AFTER)
+
+    def test_http_error_keeps_the_backoff(self):
+        self.assertGreater(self._fail_with(core.HttpError(429, "slow down", "u")), 300)
