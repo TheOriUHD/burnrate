@@ -1,11 +1,14 @@
 """ChatGPT plans (Free, Go, Plus, Pro, Team/Business, Enterprise, Edu): Codex 5-hour and weekly limits, credits.
 Reads the endpoint the Codex CLI's /status uses (unofficial). Sign-in uses the Codex CLI's own OAuth client."""
+import time
 from .. import core
 from .base import Provider, Auth, OAuthPaste, window, balance
 
 ISSUER = "https://auth.openai.com"
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"      # Codex CLI's public client
 USAGE = "https://chatgpt.com/backend-api/wham/usage"
+RESETS = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"     # read only; we never redeem
+_resets = {}       # account id -> (fetched at, available credit rows)
 
 
 def account_id(creds):
@@ -85,7 +88,31 @@ class ChatGPT(Provider):
         h = {"Accept": "application/json", "originator": "codex_cli_rs"}
         if aid:
             h["ChatGPT-Account-Id"] = aid
-        return parse(self.get(acct, USAGE, headers=h))
+        out = parse(self.get(acct, USAGE, headers=h))
+        if out.get("_reset_count"):
+            out["resets"] = self.reset_credits(acct, h, out["_reset_count"], out.get("_reset_usable"))
+        out.pop("_reset_count", None)
+        out.pop("_reset_usable", None)
+        return out
+
+    def reset_credits(self, acct, h, count, usable):
+        """Free "Full reset" credits with their expiry (what Codex's /usage reset picker reads), at most every 30 min.
+        Without the details: `count` credits of unknown expiry."""
+        hit = _resets.get(acct.id)
+        if not hit or time.time() - hit[0] > 1800:
+            try:
+                d = self.get(acct, RESETS, headers=h)
+                hit = (time.time(), [c for c in d.get("credits") or [] if isinstance(c, dict)
+                                     and c.get("status", "available") == "available" and c.get("is_supported_by_plan", True)])
+                _resets[acct.id] = hit
+            except Exception:
+                hit = hit or (0, None)
+        rows = hit[1]
+        if rows is None:
+            rows = [{} for _ in range(count)]
+        return [{"title": c.get("title") or "Limit reset", "expires": core.iso_ts(c.get("expires_at")),
+                 "granted": core.iso_ts(c.get("granted_at")), "what": "all Codex limits back to 0",
+                 "usable_now": bool(usable)} for c in rows]
 
 
 def _win(rl, key, label, primary=False):
@@ -143,7 +170,8 @@ def parse(d):
     if rc.get("available_count") is not None:
         info.append({"label": "Limit reset credits", "value": f"{rc['available_count']} available"})
     return {"plan": PLANS.get(plan.lower(), plan.replace("_", " ").title()) if plan else None, "windows": wins, "balances": bals,
-            "info": info}
+            "info": info, "_reset_count": rc.get("available_count") or 0,
+            "_reset_usable": rc.get("applicable_available_count")}
 
 
 # plan_type -> the name OpenAI sells it under. prolite/pro are confirmed (Codex CLI, CodexBar); the $500 tier's id is

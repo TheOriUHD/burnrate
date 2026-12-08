@@ -140,6 +140,33 @@ class Parsers(unittest.TestCase):
             out = REGISTRY["mistral"].fetch(acct)
         self.assertEqual(out["plan"], "Pro")
 
+    def test_plan_resets(self):
+        now = 1_800_000_000
+        w = {"pct": 40.0, "resets": now + 2 * 86400, "period": 7 * 86400, "forecast": {"typical_total": 15, "hit_prob": 0.1}}
+        cs = [{"title": "a", "expires": now + 3 * 86400}, {"title": "b", "expires": now + 20 * 86400},
+              {"title": "gone", "expires": now - 10}]
+        out = engine.plan_resets(cs, w, now)
+        self.assertEqual([r["title"] for r in out], ["a", "b"])
+        a, b = out[0]["plan"], out[1]["plan"]
+        self.assertTrue(a["current"])                       # 60 % in 2 days (30 %/day) beats 100 % in 1 day
+        self.assertAlmostEqual(a["per_day"], 30)
+        self.assertEqual(a["fit"], "busy")                  # 2x a normal day
+        self.assertFalse(b["current"])                      # the current window is taken; a full later week
+        self.assertAlmostEqual(b["per_day"], 100 / 7, places=1)
+        self.assertEqual(b["fit"], "easy")
+        self.assertEqual(engine.plan_resets([{"title": "x", "expires": None}], None, now)[0]["plan"], None)
+
+    def test_claude_grants(self):
+        g = {"eligible": True, "grants": [
+            {"label": "One full limit reset", "resets_left": 1, "ends_at": "2026-12-10T22:00:00+00:00",
+             "clears": ["seven_day", "seven_day_overage_included"], "usable_now": True, "type": "weekly"},
+            {"label": "Fable reset", "resets_left": 2, "ends_at": "2026-12-20T22:00:00+00:00",
+             "clears": ["seven_day_fable"], "type": "fable"}]}
+        rows = claude.parse_grants(g)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["window"], "week")
+        self.assertEqual(rows[1]["window"], "lim_fableweekly")
+
     def test_paste_parsing(self):
         self.assertEqual(OAuthPaste.parse_paste("abc#st"), ("abc", "st"))
         self.assertEqual(OAuthPaste.parse_paste("http://127.0.0.1:1455/auth/callback?code=xyz&state=s1"), ("xyz", "s1"))

@@ -292,3 +292,27 @@ code{font-family:var(--mono);font-size:.92em;background:var(--surface-2);padding
 @media (max-width:620px){.chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-16px;padding-right:16px}.chips button{flex:none}.cards{grid-template-columns:1fr}.pagehead h1{font-size:38px}.arow{grid-template-columns:auto 1fr}.arow .ctl{grid-column:1/-1;justify-content:flex-start}
   .sheet{padding:18px 16px;border-radius:16px}.modal{padding:2vh 8px}.acchead .act{margin-left:0;width:100%}.amain{grid-template-columns:80px 1fr}.mini{width:80px;height:80px}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}#toast{transition:none}.acard{transition:none}}
+
+/* limit resets */
+.rrow{padding:14px 0;border-top:1px solid var(--line)}
+.rrow:first-of-type{border-top:0}
+.rhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.rhead .sub{font-size:13px}
+.rhead .btn2{margin-left:auto}
+.rrow p{margin:8px 0 0;font-size:14px;line-height:1.55;color:var(--t2)}
+.rrow p b{color:var(--t1)}
+.rrow .chip{margin-left:4px;vertical-align:1px}
+.rtl{position:relative;height:12px;margin-top:12px;border-radius:6px;background:var(--surface-2)}
+.rtl .wb{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;border-radius:1px;background:var(--t3);opacity:.7}
+.rtl .need{position:absolute;top:0;bottom:0;border-radius:6px;background:var(--use)}
+.rtl .need.busy{background:var(--warn)}.rtl .need.hard{background:var(--crit)}
+.rtl s{position:absolute;top:-5px;width:12px;height:12px;margin-left:-6px;transform:translateY(5px) rotate(45deg);
+  border-radius:2px;background:var(--surface);border:2px solid var(--t1)}
+.rax{display:flex;justify-content:space-between;font-size:12px;color:var(--t3);margin-top:6px}
+.legend i.wbk{width:2px;height:12px;background:var(--t3)}
+.legend i.exk{width:9px;height:9px;transform:rotate(45deg);border:2px solid var(--t1);background:transparent;border-radius:2px}
+.rline{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px;color:var(--t2)}
+.rline svg{width:14px;height:14px;flex:none}
+.rline b{color:var(--t1)}
+button.link{background:none;border:0;padding:0;color:var(--accent,var(--use));font:inherit;cursor:pointer;text-decoration:underline}
+.btn2.sm{padding:4px 10px;font-size:12.5px;border-radius:8px}

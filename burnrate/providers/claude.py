@@ -45,7 +45,25 @@ class Claude(Provider):
         prof = self.profile(acct)
         if prof:
             out["plan"], out["info"] = plan_of(prof)
+        rs = self.resets(acct)
+        if rs is not None:
+            out["resets"] = rs
         return out
+
+    def resets(self, acct):
+        """Limit resets held by the account (Claude Code's "/reset" grants), at most every 30 min; never fails
+        the poll. The endpoint only answers for Claude Code's own client, so this request identifies as it."""
+        hit = _grants.get(acct.id)
+        if hit and time.time() - hit[0] < 1800:
+            return hit[1]
+        try:
+            d = self.get(acct, USAGE + "?cedar_ember=1&skip_spend=1", headers=CLI_HEADERS)
+        except Exception:
+            return hit[1] if hit else None
+        ce = d.get("cedar_ember") if isinstance(d, dict) else None
+        rows = parse_grants(ce) if isinstance(ce, dict) and ce.get("eligible") is not False else []
+        _grants[acct.id] = (time.time(), rows)
+        return rows
 
     def profile(self, acct):
         """Plan from /api/oauth/profile (what Claude Code reads), at most every 6 h; never fails the usage poll."""
@@ -61,6 +79,31 @@ class Claude(Provider):
 
 
 PROFILE = "https://api.anthropic.com/api/oauth/profile"
+CLI_VERSION = "2.1.332"
+CLI_HEADERS = {"anthropic-beta": "oauth-2025-04-20", "User-Agent": f"claude-cli/{CLI_VERSION} (external, cli)",
+               "x-app": "cli", "anthropic-client-platform": "cli", "anthropic-client-version": CLI_VERSION}
+_grants = {}       # account id -> (fetched at, reset rows)
+CLEARS = {"seven_day": "week", "five_hour": "session"}
+
+
+def parse_grants(ce):
+    """One row per reset left: label, expiry (ends_at), the window it clears, usable now. Read only; never claimed."""
+    out = []
+    for g in ce.get("grants") or []:
+        if not isinstance(g, dict) or g.get("paused"):
+            continue
+        clears = [c for c in g.get("clears") or [] if isinstance(c, str)]
+        win = next((CLEARS[c] for c in clears if c in CLEARS), None)
+        if win is None:                                    # e.g. a model's weekly limit ("Fable reset")
+            name = next((c for c in clears), "") or (g.get("type") or "")
+            win = "lim_" + "".join(ch for ch in name.replace("seven_day_", "").lower() if ch.isalnum()) + "weekly"
+        for _ in range(max(0, int(core.num(g.get("resets_left")) or 0))):
+            out.append({"title": g.get("label") or "Limit reset", "expires": core.iso_ts(g.get("ends_at")),
+                        "granted": core.iso_ts(g.get("starts_at")), "window": win, "clears": clears,
+                        "usable_now": bool(g.get("usable_now")), "kind": g.get("type"),
+                        "what": "weekly limit back to 0" if "seven_day" in clears else
+                                "5-hour limit back to 0" if "five_hour" in clears else ", ".join(clears)})
+    return out
 _profiles = {}     # account id -> (fetched at, profile)
 
 

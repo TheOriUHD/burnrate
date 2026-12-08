@@ -86,6 +86,10 @@ def test_and_save(provider, creds, label, options, account_id=None):
         raise RuntimeError("signed in, but the provider returned no limits or balances for this account")
     with core.db() as c:
         if account_id:
+            old = c.execute("SELECT options FROM accounts WHERE id=?", (account_id,)).fetchone()
+            keep = (json.loads(old[0] or "{}") if old else {}).get("manual_resets")
+            if keep:                                   # resets entered by hand survive a reconnect
+                options = dict(options, manual_resets=keep)
             c.execute("UPDATE accounts SET options=? WHERE id=?", (json.dumps(options), account_id))
             aid = account_id
         else:
@@ -349,6 +353,21 @@ class H(BaseHTTPRequestHandler):
                 return {"ok": True, "error": engine.st(aid)["error"]}
             if act == "disconnect":
                 core.save_creds(aid, None)
+                return {"ok": True}
+            if act == "resets":                        # limit resets entered by hand: [{"expires": unix ts | null}]
+                rows = []
+                for r in (b.get("resets") or [])[:20]:
+                    e = r.get("expires") if isinstance(r, dict) else None
+                    if e is not None and not (isinstance(e, (int, float)) and core.now() - 86400 < e < core.now() + 400 * 86400):
+                        raise ValueError("expiry must be a date within the next 400 days")
+                    rows.append({"expires": int(e) if e is not None else None})
+                opts = json.loads(a["options"] or "{}")
+                if rows:
+                    opts["manual_resets"] = rows
+                else:
+                    opts.pop("manual_resets", None)
+                with core.db() as c:
+                    c.execute("UPDATE accounts SET options=? WHERE id=?", (json.dumps(opts), aid))
                 return {"ok": True}
             if act == "delete":
                 with core.db() as c:

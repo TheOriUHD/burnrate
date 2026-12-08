@@ -276,6 +276,61 @@ def forecast(hourly, covered, now, used, reset, z):
             "curve": curve, "typical_day": typical, "typical_total": round(sum(typical), 2)}
 
 
+def plan_resets(credits, w, now):
+    """Limit-reset credits (a free reset of the limit, mostly with an expiry date) against a limit window.
+
+    A reset only pays off if the limit is reached before the window resets by itself and before the credit
+    expires. For each credit (soonest expiry first) this finds the window in which maxing out is easiest: the
+    current one (the rest up to 100 %) or a later one (a full 100 % between its start and the expiry), each window
+    used for one credit only. The result says how much to use until when, per day, next to a normal day."""
+    if not credits or not w or not w.get("resets") or not w.get("period") or w.get("pct") is None:
+        return [dict(c, plan=None) for c in credits or []]
+    fc = w.get("forecast") or {}
+    typical = fc.get("typical_total")
+    period, resets, used = w["period"], w["resets"], w["pct"]
+    taken, out = set(), []
+    for c in sorted(credits, key=lambda c: (c.get("expires") is None, c.get("expires") or 0)):
+        exp = c.get("expires")
+        if exp is not None and exp <= now:
+            continue
+        horizon = exp if exp is not None else resets + 2 * period
+        opts = []
+        if resets > now:
+            opts.append((0, now, min(resets, horizon), max(0.0, 100 - used)))
+        k, start = 1, resets
+        while start < horizon and k <= 8:
+            opts.append((k, start, min(start + period, horizon), 100.0))
+            k, start = k + 1, start + period
+        best = None
+        for idx, a, b, need in opts:
+            if idx in taken:
+                continue
+            days = max((b - a) / 86400, 1 / 24)
+            rate = need / days
+            if best is None or rate < best[4] - 1e-9:
+                best = (idx, a, b, need, rate, days)
+        plan = None
+        if best:
+            idx, a, b, need, rate, days = best
+            taken.add(idx)
+            fit = None
+            if typical:
+                fit = "easy" if rate <= typical * 1.1 else "busy" if rate <= typical * 2 else "hard"
+            plan = {"window": idx, "current": idx == 0, "start": int(a), "deadline": int(b), "need": round(need, 1),
+                    "days": round(days, 2), "per_day": round(rate, 1), "typical": typical, "fit": fit,
+                    "on_course": bool(idx == 0 and fc.get("hit_prob", 0) >= .5 and (fc.get("hit_at") or b + 1) <= b),
+                    "deadline_is_expiry": exp is not None and b >= exp}
+        out.append(dict(c, plan=plan))
+    return out
+
+
+def manual_resets(options):
+    """Resets entered by hand (providers whose reset count can't be read): [{"expires": ts|None}, ...]."""
+    rows = (options or {}).get("manual_resets") or []
+    return [{"title": "Limit reset", "expires": r.get("expires"), "what": "entered by you", "manual": True}
+            for r in rows if isinstance(r, dict)]
+
+
 def first_sample(aid):
     with core.db() as c:
         return c.execute("SELECT MIN(ts) FROM snapshots WHERE account=?", (aid,)).fetchone()[0]
@@ -400,6 +455,16 @@ def _account_view(a, full=False, now=None):
     v["balances"] = [analyse_balance(b, now, aid, z) for b in snap.get("balances") or []]
     pw = next((w for w in v["windows"] if w.get("primary")), v["windows"][0] if v["windows"] else None)
     v["primary"] = pw["id"] if pw else None
+    credits = (snap.get("resets") or []) + manual_resets(v["options"])
+    if credits:
+        byid = {w["id"]: w for w in v["windows"]}
+        groups = {}
+        for c in credits:
+            wid = c.get("window") if c.get("window") in byid else None if c.get("window") else (pw["id"] if pw else None)
+            groups.setdefault(wid, []).append(c)
+        v["resets"] = sorted((dict(r, window=wid, window_label=byid[wid]["label"] if wid in byid else None)
+                              for wid, cs in groups.items() for r in plan_resets(cs, byid.get(wid), now)),
+                             key=lambda r: (r.get("expires") is None, r.get("expires") or 0))
     if full:
         v.update(history(aid, pw, snap, now, z))
     return v

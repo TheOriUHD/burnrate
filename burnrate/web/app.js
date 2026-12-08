@@ -195,6 +195,9 @@ function card(a){
     h+='<div><div class="bigamt num">'+amount(b.amount,b.currency)+'</div><div class="facts"><span>'+esc(b.label)+(b.kind==='spent'?' (spent)':'')+'</span>'+sub.map(x=>'<span><b>'+esc(x)+'</b></span>').join('')+'</div></div>'}
   const rest=(a.windows||[]).filter(x=>x!==w),rbal=w?(a.balances||[]):(a.balances||[]).slice(1);
   if(rest.length||rbal.length)h+='<div class="wins">'+rest.slice(0,4).map(winRow).join('')+rbal.slice(0,3).map(balRow).join('')+'</div>';
+  if((a.resets||[]).length){const r=a.resets[0],n=a.resets.length;
+    h+='<div class="rline">'+ICON.refresh+'<span><b>'+n+' limit reset'+(n>1?'s':'')+'</b>'+(r.expires?' · next expires in <b>'+until(r.expires)+'</b>':'')+
+      (r.plan&&r.plan.per_day!=null?' · needs '+f1(r.plan.per_day)+' %/day':'')+'</span></div>'}
   const b0=(a.balances||[])[0];
   if(w||b0)h+=sparkSVG(w?w.spark:b0.spark,a,w?null:(v=>amount(v,b0.currency)));
   if(!a.connected)h+='<div class="err-line">'+ICON.crit+'<span>Not connected. Open Settings to sign in.</span></div>';
@@ -294,6 +297,55 @@ function peaks(box,data,now){
     hover(el('rect',{x:L+i*bw,y:T,width:bw,height:P,fill:'transparent'},s),()=>'<b>Window until '+fmtT(d[0])+'</b><br>Peak: '+pc(d[1])+(cur?' (running)':''))});
   box.replaceChildren(s);
 }
+/* ---------- limit resets: when each one pays off ---------- */
+const FIT={easy:['good','fits your normal use'],busy:['warn','a busy stretch'],hard:['crit','well above your normal use']};
+function resetsCard(a){
+  const rs=a.resets||[];
+  const manualOk=a.connected;
+  if(!rs.length&&!manualOk)return '';
+  const now=Date.now()/1000;
+  const end=Math.max(now+86400,...rs.map(r=>Math.max(r.expires||0,r.plan?r.plan.deadline:0)));
+  const X=t=>Math.min(100,Math.max(0,(t-now)/(end-now)*100));
+  const D=t=>dt(t,{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  const rows=rs.map((r,i)=>{
+    const p=r.plan,w=(a.windows||[]).find(x=>x.id===r.window);
+    let txt='',chip='';
+    if(!w)txt='Clears a limit this account doesn\'t report right now.';
+    else if(!p)txt='Expires before a window it could help in.';
+    else{
+      const lim=esc((w.label||'limit').toLowerCase());
+      txt=(p.current?'Worth it if you use the remaining <b>'+f1(p.need)+' %</b> of the '+lim+' limit':'Best chance: the window from <b>'+D(p.start)+'</b>, using the full <b>100 %</b> of the '+lim+' limit')+
+        ' by <b>'+D(p.deadline)+'</b>'+(p.deadline_is_expiry?' (when it expires)':' (when the window resets anyway)')+
+        ': <b>'+f1(p.per_day)+' %/day</b> for '+(p.days<1?Math.round(p.days*24)+' h':f1(p.days)+' days')+(p.typical?', a normal day is '+f1(p.typical)+' %':'')+'.';
+      if(p.on_course)chip='<span class="chip good">'+ICON.good+'on course to hit the limit anyway</span>';
+      else if(p.fit)chip='<span class="chip '+FIT[p.fit][0]+'">'+ICON[FIT[p.fit][0]]+FIT[p.fit][1]+'</span>';
+    }
+    // timeline: window boundaries, the stretch to max out, the expiry
+    let tl='<div class="rtl" aria-hidden="true">';
+    if(w&&w.resets&&w.period)for(let t=w.resets;t<end;t+=w.period)tl+='<i class="wb" style="left:'+X(t)+'%" title="window resets '+esc(D(t))+'"></i>';
+    if(p)tl+='<b class="need '+(p.fit||'')+'" style="left:'+X(p.start)+'%;width:'+Math.max(1,X(p.deadline)-X(p.start))+'%"></b>';
+    if(r.expires)tl+='<s style="left:'+X(r.expires)+'%"></s>';
+    tl+='</div><div class="rax"><span>now</span><span>'+esc(D(end))+'</span></div>';
+    return '<div class="rrow"><div class="rhead"><b>'+esc(r.title)+'</b><span class="sub">'+esc(r.what||'')+
+      (r.expires?' · expires '+esc(D(r.expires))+' (in '+until(r.expires)+')':' · no expiry')+(r.usable_now?' · usable now':'')+'</span>'+
+      (r.manual?'<button class="btn2 sm" data-rm="'+i+'">Remove</button>':'')+'</div>'+tl+'<p>'+txt+' '+chip+'</p></div>'});
+  return '<section class="card" id="resets"><div class="head"><div><p class="eyebrow">Limit resets</p><h2>'+
+    (rs.length?rs.length+' reset'+(rs.length>1?'s':'')+' to use before they expire':'No limit resets')+'</h2></div>'+
+    '<div class="legend"><span><i class="wbk"></i>window resets</span><span><i style="background:var(--use)"></i>max it out here</span><span><i class="exk"></i>expires</span></div></div>'+
+    rows.join('')+
+    '<p class="sub" style="margin:12px 0 0">A reset only pays off if you reach the limit before it resets by itself. Burnrate picks the window where that is easiest before each reset expires.'+
+    (manualOk?' <button class="link" id="addreset">Add a reset by hand</button>':'')+'</p></section>';
+}
+function wireResets(a){
+  const manual=(a.resets||[]).filter(r=>r.manual).map(r=>({expires:r.expires}));
+  const save=async list=>{try{await api('/api/accounts/'+a.id+'/resets',{resets:list});toast('Saved');route()}catch(e){toast(e.message,true)}};
+  const ad=$('addreset');
+  if(ad)ad.onclick=()=>{const v=prompt('Expiry date of the reset (YYYY-MM-DD), empty if it never expires:');if(v===null)return;
+    let e=null;if(v.trim()){const d=new Date(v.trim()+'T23:59:00');if(isNaN(d))return toast('Not a date',true);e=Math.floor(d/1000)}
+    save(manual.concat([{expires:e}]))};
+  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const r=a.resets[+b.dataset.rm];
+    const i=manual.findIndex(m=>m.expires===r.expires);if(i>=0){manual.splice(i,1);save(manual)}});
+}
 function story(w){
   const fc=w.forecast;let s='<b>'+pc(w.pct)+'</b> used';
   if(w.elapsed!=null){const gap=Math.abs(Math.round(w.diff));
@@ -336,6 +388,7 @@ async function accountPage(id){
       '<p class="sub" style="margin:10px 0 0">'+(fc?'Forecast replays your '+fc.days+' recorded '+(fc.days==1?'day':'days')+' hour by hour (recent days and the same weekday count more), 400 simulated runs; the band holds 8 of 10, with rare extreme days softly capped. A typical day uses '+f1(fc.typical_total)+' %.'+(fc.days<7?' Gets sharper as more days are recorded.':''):
         (w.period>=86400?'Straight-line projection until one full day is recorded; then it forecasts from your own pattern.':'Straight-line projection.'))+'</p></section>';
   }
+  h+=resetsCard(a);
   const others=(a.windows||[]).filter(x=>x!==w),bals=a.balances||[],br=KEYS.length&&w;
   const side=[];
   if(br){const lw=(a.windows||[]).find(x=>x.id===a.primary);
@@ -355,6 +408,7 @@ async function accountPage(id){
   bals.forEach(b=>{if(a.spend&&a.spend[b.id])h+='<section class="card"><div class="head"><div><p class="eyebrow">'+esc(b.label)+'</p><h2>Spend per day</h2></div><div class="sub">last 30 days, from balance changes</div></div><div id="sp_'+esc(b.id)+'"></div></section>'});
   h+='<footer><span>'+(a.samples||0)+' samples · every '+Math.round((a.interval||300)/60)+' min'+(a.last_ok?' · last '+fmtT(a.last_ok):'')+'</span><span><a href="#/settings">Settings</a></span></footer>';
   $('app').innerHTML=h;
+  wireResets(a);
   $('pollb').onclick=async()=>{$('pollb').disabled=true;try{const r=await api('/api/accounts/'+id+'/poll',{});toast(r.error?'Poll failed: '+r.error:'Updated',!!r.error)}catch(e){toast(e.message,true)}accountPage(id)};
   if(w&&w.start&&w.burn)burn($('burn'),w,Math.floor(Date.now()/1000));
   if(br){const rows=KEYS.map(k=>[k,NAMES[k],(a.breakdown_now||{})[k]]);
