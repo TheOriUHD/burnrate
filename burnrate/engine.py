@@ -182,6 +182,33 @@ def verdict(used, diff):
     return "Well under pace", "good"
 
 
+def reset_verdict(used, diff):
+    """Pace text for the reset view, where the goal is reaching 100 % before the reset credit expires."""
+    if used >= 100:
+        return "Limit reached, use your reset", "good"
+    for lo, text, lvl in ((15, "Well ahead of pace", "good"), (5, "Ahead of pace", "good"),
+                          (1.5, "Slightly ahead of pace", "good"), (-1.5, "Right on pace", "good"),
+                          (-5, "Slightly under pace", "good"), (-15, "Under pace", "warn")):
+        if diff > lo:
+            return text, lvl
+    return "Well under pace", "warn"
+
+
+def reset_view(raw, r, now, aid, z):
+    """The primary window cut off at a reset credit's expiry: ring, pace, forecast and burn-up run to that point."""
+    p = r.get("plan") or {}
+    start = raw["resets"] - raw["period"]
+    dl = p.get("deadline")
+    if not dl or dl <= now or dl <= start + 3600:
+        return None
+    vw = dict(raw, resets=dl, period=dl - start)
+    out = analyse_window(vw, now, aid, z, True)
+    if out.get("diff") is not None:
+        out["state"], out["level"] = reset_verdict(out["pct"], out["diff"])
+    out.update(mode="reset", expires=r.get("expires"), reset_title=r.get("title"), window_resets=raw["resets"])
+    return out
+
+
 def series(aid, key, since):
     with core.db() as c:
         return [(r["ts"], r["value"], r["reset"]) for r in c.execute(
@@ -490,6 +517,15 @@ def _account_view(a, full=False, now=None):
         v["resets"] = sorted((dict(r, window=wid, window_label=byid[wid]["label"] if wid in byid else None)
                               for wid, cs in groups.items() for r in plan_resets(cs, byid.get(wid), now)),
                              key=lambda r: (r.get("expires") is None, r.get("expires") or 0))
+        if full and pw:
+            r = next((r for r in v["resets"] if r["window"] == pw["id"] and r.get("plan") and r["plan"]["current"]
+                      and r["plan"]["need"] > 0), None)
+            raw = next((w for w in wins if w["id"] == pw["id"]), None)
+            if r and raw and raw.get("resets") and raw.get("period"):
+                v["reset_view"] = reset_view(raw, r, now, aid, z)
+            elif any(r["window"] == pw["id"] and r.get("plan") for r in v["resets"]):
+                nxt = min((r["plan"]["start"] for r in v["resets"] if r["window"] == pw["id"] and r.get("plan")))
+                v["reset_later"] = nxt
     if full:
         v.update(history(aid, pw, snap, now, z))
     return v

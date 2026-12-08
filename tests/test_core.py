@@ -140,6 +140,15 @@ class Parsers(unittest.TestCase):
             out = REGISTRY["mistral"].fetch(acct)
         self.assertEqual(out["plan"], "Pro")
 
+    def test_reset_verdict(self):
+        self.assertEqual(engine.reset_verdict(100, 10), ("Limit reached, use your reset", "good"))
+        self.assertEqual(engine.reset_verdict(20, -41)[1], "warn")
+        self.assertEqual(engine.reset_verdict(60, 20), ("Well ahead of pace", "good"))
+        raw = {"id": "w", "label": "Weekly", "pct": 20.0, "resets": 1000 + 7 * 86400, "period": 7 * 86400}
+        rv = engine.reset_view(raw, {"plan": {"deadline": 1000 + 4 * 86400}, "expires": 1000 + 4 * 86400}, 1000 + 2 * 86400, None, None)
+        self.assertEqual((rv["mode"], rv["elapsed"], rv["state"]), ("reset", 50.0, "Well under pace"))
+        self.assertIsNone(engine.reset_view(raw, {"plan": {"deadline": 900}}, 1000, None, None))
+
     def test_plan_resets(self):
         now = 1_800_000_000
         w = {"pct": 40.0, "resets": now + 2 * 86400, "period": 7 * 86400, "forecast": {"typical_total": 15, "hit_prob": 0.1}}

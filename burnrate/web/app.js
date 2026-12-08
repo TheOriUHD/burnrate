@@ -60,7 +60,7 @@ function route(){
   if(!S.session||!S.session.logged_in)return;
   clearTimeout(S.timer);clearInterval(S.tick);S.nav=(S.nav||0)+1;hideTip();
   const h=location.hash.replace(/^#\/?/,'').split('/');
-  if(h[0]==='a'&&h[1])return accountPage(+h[1]);
+  if(h[0]==='a'&&h[1]){if(h[2]==='reset'||h[2]==='week')try{localStorage.setItem('br-view-'+(+h[1]),h[2])}catch(e){}return accountPage(+h[1])}
   if(h[0]==='settings')return settingsPage().then(()=>{if(h[1]==='add')addAccount(h[2]||null)});
   return overviewPage(h[0]==='p'?h[1]:null);
 }
@@ -97,7 +97,7 @@ function statusOf(a){
   return ['live',ago(a.last_ok)];
 }
 function verdictHTML(state){const w=(state||'').split(' ');return w.length>1?esc(w.slice(0,-1).join(' '))+' <em>'+esc(w[w.length-1])+'.</em>':'<em>'+esc(state)+'</em>'}
-function periodWord(w){const p=w.period;if(!p)return 'this period';if(p<=6*3600)return 'this session';if(p<=26*3600)return 'today';if(p<=8*86400)return 'this week';if(p<=32*86400)return 'this month';return 'this period'}
+function periodWord(w){if(w.mode==='reset')return 'until the reset expires';const p=w.period;if(!p)return 'this period';if(p<=6*3600)return 'this session';if(p<=26*3600)return 'today';if(p<=8*86400)return 'this week';if(p<=32*86400)return 'this month';return 'this period'}
 function ringSVG(size,w,inner,outer,stroke){
   const c=size/2,r1=c-outer/2-1,r2=r1-outer/2-5-inner/2,u=Math.min(w.pct||0,100),e=Math.min(w.elapsed||0,100);
   const C1=2*Math.PI*r1,C2=2*Math.PI*r2,lvl=w.level==='crit'?'var(--crit)':'var(--use)';
@@ -255,18 +255,12 @@ function burn(box,w,now){
       const c=[[last[0],last[1],last[1],last[1]],...fc.curve.filter(q=>q[0]>last[0])],pt=(q,i)=>X(q[0]).toFixed(1)+','+Y(q[i]).toFixed(1);
       el('path',{d:'M'+c.map(q=>pt(q,3)).join('L')+'L'+c.slice().reverse().map(q=>pt(q,1)).join('L')+'Z',fill:'var(--use)','fill-opacity':.13},s);
       el('path',{d:'M'+c.map(q=>pt(q,2)).join('L'),fill:'none',stroke:'var(--use)','stroke-width':2,'stroke-dasharray':'1 5','stroke-linecap':'round'},s);
-      if(fc.hit_prob>0)el('line',{x1:X(w.start),x2:X(w.resets),y1:Y(100),y2:Y(100),stroke:'var(--crit)','stroke-width':1,'stroke-dasharray':'3 4',opacity:.7},s);
+      if(fc.hit_prob>0||w.mode==='reset')el('line',{x1:X(w.start),x2:X(w.resets),y1:Y(100),y2:Y(100),stroke:w.mode==='reset'?'var(--good)':'var(--crit)','stroke-width':1,'stroke-dasharray':'3 4',opacity:.7},s);
     }else if(w.projected!=null)el('line',{x1:X(last[0]),y1:Y(last[1]),x2:X(w.resets),y2:Y(Math.min(w.projected,110)),stroke:'var(--use)','stroke-width':2,'stroke-dasharray':'1 5','stroke-linecap':'round'},s);
     if(w.projected!=null){const pv=Math.min(w.projected,110);
       el('circle',{cx:X(w.resets),cy:Y(pv),r:4.5,fill:'var(--surface)',stroke:'var(--use)','stroke-width':2},s);
       const t=el('text',{x:X(w.resets)+10,y:Y(pv)+4},s);t.textContent='→ '+Math.round(w.projected)+'%';t.style.fill='var(--t1)';
       if(fc){const r=el('text',{x:X(w.resets)+10,y:Y(pv)+20},s);r.textContent=Math.round(fc.p10)+'–'+Math.round(fc.p90)+'%'}}
-    const rt=w._reset;
-    if(rt&&rt.plan.deadline<=w.resets+60){const p=rt.plan,x2=X(Math.min(p.deadline,w.resets));
-      el('line',{x1:X(last[0]),y1:Y(last[1]),x2:x2,y2:Y(100),stroke:'var(--good)','stroke-width':2},s);
-      el('rect',{x:x2-5,y:Y(100)-5,width:10,height:10,transform:`rotate(45 ${x2} ${Y(100)})`,fill:'var(--surface)',stroke:'var(--good)','stroke-width':2},s);
-      const right=x2<W-R-170,lt=el('text',{x:right?x2+12:x2-12,y:Y(100)+18,'text-anchor':right?'start':'end'},s);
-      lt.textContent='reset expires '+dt(p.deadline,{weekday:'short',hour:'2-digit',minute:'2-digit'});lt.style.fill='var(--good)'}
     el('circle',{cx:X(last[0]),cy:Y(last[1]),r:5.5,fill:'var(--use)',stroke:'var(--surface)','stroke-width':2.5},s);
   }
   el('line',{x1:X(now),x2:X(now),y1:T,y2:T+P,stroke:'var(--t2)','stroke-width':1},s);
@@ -331,11 +325,14 @@ function wireResets(a){
 function story(w){
   const fc=w.forecast;let s='<b>'+pc(w.pct)+'</b> used';
   if(w.elapsed!=null){const gap=Math.abs(Math.round(w.diff));
-    s+=' with <b>'+pc(w.elapsed)+'</b> of '+periodWord(w).replace('this ','the ').replace('today','the day')+' gone'+
-      (gap<1?' — right on an even spread.':w.diff<0?' — <b>'+gap+(gap==1?' point':' points')+'</b> of headroom.':' — <b>'+gap+(gap==1?' point':' points')+'</b> ahead of an even spread.')}
+    s+=' with <b>'+pc(w.elapsed)+'</b> of '+(w.mode==='reset'?'the time until the reset expires':periodWord(w).replace('this ','the ').replace('today','the day'))+' gone'+
+      (gap<1?' — right on an even spread.':w.diff<0?' — <b>'+gap+(gap==1?' point':' points')+'</b> '+(w.mode==='reset'?'behind the pace that uses it up.':'of headroom.'):' — <b>'+gap+(gap==1?' point':' points')+'</b> ahead of an even spread.')}
   else s+='.';
   if(w.pct>=100)return s;
   if(fc){const pr=Math.round(fc.hit_prob*100);
+    if(w.mode==='reset'){
+      if(fc.hit_at)return s+' Going by your usual pattern you reach the limit around <b>'+fmtT(fc.hit_at)+'</b> ('+pr+' % of runs), in time to use the reset.';
+      return s+' Going by your usual pattern you reach <b>'+Math.round(fc.p50)+' %</b> by the expiry (likely '+Math.round(fc.p10)+'–'+Math.round(fc.p90)+' %). Use <b>'+f1(w.per_day_left)+' % a day</b> to reach the limit and use the reset.'}
     if(fc.hit_at)return s+' Going by your usual pattern you hit the limit around <b>'+fmtT(fc.hit_at)+'</b> ('+pr+' % of runs).';
     return s+' Going by your usual pattern you end '+periodWord(w)+' near <b>'+Math.round(fc.p50)+' %</b> (likely '+Math.round(fc.p10)+'–'+Math.round(fc.p90)+' %)'+
       (pr>=5?', with a <b>'+pr+' %</b> chance of hitting the limit'+(fc.hit_early?' (as early as '+fmtT(fc.hit_early)+')':'')+'.':'.')}
@@ -356,23 +353,28 @@ async function accountPage(id){
   if(!a.connected)h+='<div class="banner">'+ICON.crit+'<div>This account is not connected. <a href="#/settings">Connect it in Settings</a>.</div></div>';
   else if(a.error&&a.limited)h+='<div class="note" style="margin:0 0 14px">'+esc(a.error)+' Last sample '+ago(a.last_ok)+'.</div>';
   else if(a.error)h+='<div class="banner">'+ICON.crit+'<div>Polling fails since '+fmtT(a.error_at)+': '+esc(a.error)+' · <a href="#/settings">Settings</a></div></div>';
-  const rt=resetTarget(a,w);if(w)w._reset=rt;
+  const RV=a.reset_view,vkey='br-view-'+id;let mode='week';try{mode=localStorage.getItem(vkey)||'week'}catch(e){}
+  const pw=w,RM=!!(RV&&mode==='reset');
+  {const w=RM?RV:pw;
   if(w&&w.pct!=null){
-    const fc=w.forecast,lvl=w.level||'good';
-    h+='<section class="card hero"><div class="ring">'+ringSVG(300,w,22,5)+'<div class="center"><div class="pct num">'+Math.round(w.pct)+'<small>%</small></div><div class="lbl">of the '+esc(w.label.toLowerCase())+' limit</div></div></div><div>'+
-      '<p class="eyebrow">'+esc(w.label)+(w.start?' · '+dt(w.start,{weekday:'short',day:'2-digit',month:'2-digit'})+' – '+dt(w.resets,{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'')+'</p>'+
+    const fc=w.forecast,lvl=w.level||'good',dd={weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'};
+    const off=RV?'':a.reset_later?'Your reset pays off in a later window (from '+dt(a.reset_later,{weekday:'short',day:'2-digit',month:'2-digit'})+'), not this one':'No limit reset to use for this limit';
+    const tog=pw.period?'<div class="seg2 viewtog" role="group" aria-label="View"><button data-v="week" aria-pressed="'+!RM+'">'+esc(periodWord(pw).replace('this ','This ').replace('today','Today'))+'</button><button data-v="reset" aria-pressed="'+RM+'"'+(RV?' title="Pace and forecast up to when your limit reset expires"':' disabled title="'+esc(off)+'"')+'>Until reset</button></div>':'';
+    h+='<section class="card hero'+(RM?' resetmode':'')+'"><div class="ring">'+ringSVG(300,w,22,5)+'<div class="center"><div class="pct num">'+Math.round(w.pct)+'<small>%</small></div><div class="lbl">'+(RM?'of the limit · reset expires '+esc(dt(w.resets,{weekday:'short'})):'of the '+esc(w.label.toLowerCase())+' limit')+'</div></div></div><div>'+tog+
+      '<p class="eyebrow">'+(RM?'Until reset · '+dt(w.start,{weekday:'short',day:'2-digit',month:'2-digit'})+' – '+dt(w.resets,dd):esc(w.label)+(w.start?' · '+dt(w.start,{weekday:'short',day:'2-digit',month:'2-digit'})+' – '+dt(w.resets,dd):''))+'</p>'+
       '<div class="verdict">'+verdictHTML(w.state)+'</div>'+(w.diff!=null?'<span class="chip '+lvl+'">'+ICON[lvl]+(w.diff>0?'+':'')+Math.round(w.diff)+' pts vs. time</span>':'')+
       '<p class="story">'+story(w)+'</p><div class="tiles">'+
-      '<div class="tile"><div class="k">Resets in</div><div class="v num" id="countdown">'+(w.resets?'':'–')+'</div></div>'+
-      '<div class="tile"><div class="k">'+(fc?'Forecast at reset':'At this pace')+'</div><div class="v num">'+(w.projected!=null?Math.round(w.projected)+'<small>%'+(fc?' · '+Math.round(fc.p10)+'–'+Math.round(fc.p90):'')+'</small>':'–')+'</div></div>'+
-      (rt?'<div class="tile reset" title="Burn the remaining '+f1(rt.plan.need)+' % by '+esc(fmtT(rt.plan.deadline))+' to use your limit reset before it expires"><div class="k">To use your reset</div><div class="v num">'+f1(rt.plan.per_day)+'<small>%/day · until '+esc(dt(rt.plan.deadline,{weekday:'short'}))+'</small></div></div>':
+      '<div class="tile"><div class="k">'+(RM?'Reset expires in':'Resets in')+'</div><div class="v num" id="countdown">'+(w.resets?'':'–')+'</div></div>'+
+      '<div class="tile"><div class="k">'+(fc?(RM?'Forecast at expiry':'Forecast at reset'):'At this pace')+'</div><div class="v num">'+(w.projected!=null?Math.round(w.projected)+'<small>%'+(fc?' · '+Math.round(fc.p10)+'–'+Math.round(fc.p90):'')+'</small>':'–')+'</div></div>'+
+      (RM?'<div class="tile" title="Burn the remaining '+f1(Math.max(0,100-w.pct))+' % by '+esc(fmtT(w.resets))+' to use your limit reset before it expires"><div class="k">To use your reset</div><div class="v num">'+(w.per_day_left!=null?f1(w.per_day_left)+'<small>%/day</small>':'–')+'</div></div>':
        '<div class="tile"><div class="k">Budget / day left</div><div class="v num">'+(w.per_day_left!=null?f1(w.per_day_left)+'<small>%/day</small>':'–')+'</div></div>')+
       '<div class="tile"><div class="k">Used today</div><div class="v num">'+f1(w.today)+'<small>%</small></div></div></div></div></section>';
-    if(w.start&&w.burn)h+='<section class="card"><div class="head"><div><p class="eyebrow">Burn-up</p><h2>'+esc(periodWord(w).replace(/^./,c=>c.toUpperCase()))+' so far</h2></div>'+
-      '<div class="legend"><span><i style="background:var(--use)"></i>used</span><span><i class="dash"></i>even pace</span><span><i class="dots"></i>'+(fc?'forecast':'projection')+'</span>'+(fc?'<span><i class="band"></i>likely range</span>':'')+(rt?'<span><i style="background:var(--good)"></i>to use your reset</span>':'')+'</div></div><div id="burn"></div>'+
+    if(w.start&&w.burn)h+='<section class="card'+(RM?' resetmode':'')+'"><div class="head"><div><p class="eyebrow">Burn-up</p><h2>'+(RM?'Until the reset expires':esc(periodWord(w).replace(/^./,c=>c.toUpperCase()))+' so far')+'</h2></div>'+
+      '<div class="legend"><span><i style="background:var(--use)"></i>used</span><span><i class="dash"></i>'+(RM?'pace to use the reset':'even pace')+'</span><span><i class="dots"></i>'+(fc?'forecast':'projection')+'</span>'+(fc?'<span><i class="band"></i>likely range</span>':'')+'</div></div><div id="burn"></div>'+
       '<p class="sub" style="margin:10px 0 0">'+(fc?'Forecast replays your '+fc.days+' recorded '+(fc.days==1?'day':'days')+' hour by hour (recent days and the same weekday count more), 400 simulated runs; the band holds 8 of 10, with rare extreme days softly capped. A typical day uses '+f1(fc.typical_total)+' %.'+(fc.days<7?' Gets sharper as more days are recorded.':''):
         (w.period>=86400?'Straight-line projection until one full day is recorded; then it forecasts from your own pattern.':'Straight-line projection.'))+'</p></section>';
-  }
+  }}
+  const vw=RM?RV:pw;
   h+=resetsCard(a);
   const others=(a.windows||[]).filter(x=>x!==w),bals=a.balances||[],br=KEYS.length&&w;
   const side=[];
@@ -394,8 +396,9 @@ async function accountPage(id){
   h+='<footer><span>'+(a.samples||0)+' samples · every '+Math.round((a.interval||300)/60)+' min'+(a.last_ok?' · last '+fmtT(a.last_ok):'')+'</span><span><a href="#/settings">Settings</a></span></footer>';
   $('app').innerHTML=h;
   wireResets(a);
+  document.querySelectorAll('.viewtog button').forEach(b=>b.onclick=()=>{if(b.disabled)return;try{localStorage.setItem(vkey,b.dataset.v)}catch(e){}accountPage(id)});
   $('pollb').onclick=async()=>{$('pollb').disabled=true;try{const r=await api('/api/accounts/'+id+'/poll',{});toast(r.error?'Poll failed: '+r.error:'Updated',!!r.error)}catch(e){toast(e.message,true)}accountPage(id)};
-  if(w&&w.start&&w.burn)burn($('burn'),w,Math.floor(Date.now()/1000));
+  if(vw&&vw.start&&vw.burn)burn($('burn'),vw,Math.floor(Date.now()/1000));
   if(br){const rows=KEYS.map(k=>[k,NAMES[k],(a.breakdown_now||{})[k]]);
     const cur=lastBreak(a);const tot=cur.reduce((s,r)=>s+r[2],0);
     $('seg').innerHTML=tot>0?cur.filter(r=>r[2]>0).map(r=>'<div style="flex:'+r[2]+';background:'+col(r[0])+'"></div>').join(''):'';
@@ -409,7 +412,7 @@ async function accountPage(id){
   }
   bals.forEach(b=>{const box=$('sp_'+b.id);if(box){const saveK=KEYS;KEYS=[];
     stack(box,a.spend[b.id].map(([d,v])=>[d,{_total:v}]),(k,short)=>{const x=new Date(k+'T12:00');return short?x.toLocaleDateString(LOC,{day:'2-digit',month:'2-digit'}):x.toLocaleDateString(LOC,{weekday:'long',day:'2-digit',month:'2-digit'})},3,null,'No spend recorded yet.',(v,ax)=>amount(v,b.currency));KEYS=saveK}});
-  const cd=()=>{const e=$('countdown');if(!e||!w||!w.resets)return;let s=Math.max(0,w.resets-Date.now()/1000);const d=Math.floor(s/86400);s-=d*86400;const hh=Math.floor(s/3600);s-=hh*3600;const m=Math.floor(s/60),x=Math.floor(s-m*60);
+  const cd=()=>{const e=$('countdown');if(!e||!vw||!vw.resets)return;let s=Math.max(0,vw.resets-Date.now()/1000);const d=Math.floor(s/86400);s-=d*86400;const hh=Math.floor(s/3600);s-=hh*3600;const m=Math.floor(s/60),x=Math.floor(s-m*60);
     e.innerHTML=(d?d+'<small>d</small> ':'')+String(hh).padStart(2,'0')+':'+String(m).padStart(2,'0')+'<small>:'+String(x).padStart(2,'0')+'</small>'};
   cd();clearInterval(S.tick);S.tick=setInterval(cd,1000);
   later(nav,()=>accountPage(id));
