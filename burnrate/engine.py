@@ -1,5 +1,5 @@
 """Polling, history and analysis (pace verdicts, pattern forecasts, spend runway) for every account."""
-import json, random, threading, time, traceback
+import math, json, random, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from . import core
@@ -210,6 +210,10 @@ def bucket_hours(deltas, z):
 
 
 FC_RUNS, FC_HALF_LIFE = 400, 10
+# Soft limit on the spread: a run's distance from the median path d becomes W*tanh(d/W). Small deviations stay,
+# big ones (one 60 % day drawn twice) are squeezed towards +-W but never cut off. W grows with the expected
+# remaining usage (FC_SOFT of it, at least FC_SOFT_MIN points), so the band still widens further out.
+FC_SOFT, FC_SOFT_MIN = 0.25, 3.0
 
 
 def forecast(hourly, covered, now, used, reset, z):
@@ -239,17 +243,22 @@ def forecast(hourly, covered, now, used, reset, z):
                        (3 if d.weekday() == td.weekday() else 1.5 if (d.weekday() >= 5) == (td.weekday() >= 5) else 1)
                        for d in days]
     rng = random.Random(now // 3600)
-    curves, hits = [], []
+    curves = []
     for _ in range(FC_RUNS):
         pick = {td: prof[rng.choices(days, weights[td])[0]] for td in targets}
-        v, hit, cur = used, None, []
+        v, cur = used, []
         for d, h, frac, end in slots:
             v += pick[d][h] * frac
-            if hit is None and v >= 100:
-                hit = end
             cur.append(v)
         curves.append(cur)
-        hits.append(hit)
+    mid = FC_RUNS // 2
+    for i in range(len(slots)):
+        col = sorted(c[i] for c in curves)
+        med = col[mid]
+        w = max(FC_SOFT_MIN, FC_SOFT * (med - used))
+        for c in curves:
+            c[i] = max(used, med + w * math.tanh((c[i] - med) / w))
+    hits = [next((slots[i][3] for i, v in enumerate(c) if v >= 100), None) for c in curves]
     n = FC_RUNS
     q = lambda vals, p: vals[min(n - 1, int(p * n))]
     step = max(1, len(slots) // 200)

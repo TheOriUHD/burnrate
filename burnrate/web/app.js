@@ -333,7 +333,7 @@ async function accountPage(id){
       '<div class="tile"><div class="k">Used today</div><div class="v num">'+f1(w.today)+'<small>%</small></div></div></div></div></section>';
     if(w.start&&w.burn)h+='<section class="card"><div class="head"><div><p class="eyebrow">Burn-up</p><h2>'+esc(periodWord(w).replace(/^./,c=>c.toUpperCase()))+' so far</h2></div>'+
       '<div class="legend"><span><i style="background:var(--use)"></i>used</span><span><i class="dash"></i>even pace</span><span><i class="dots"></i>'+(fc?'forecast':'projection')+'</span>'+(fc?'<span><i class="band"></i>likely range</span>':'')+'</div></div><div id="burn"></div>'+
-      '<p class="sub" style="margin:10px 0 0">'+(fc?'Forecast replays your '+fc.days+' recorded '+(fc.days==1?'day':'days')+' hour by hour (recent days and the same weekday count more), 400 simulated runs; the band holds 8 of 10. A typical day uses '+f1(fc.typical_total)+' %.'+(fc.days<7?' Gets sharper as more days are recorded.':''):
+      '<p class="sub" style="margin:10px 0 0">'+(fc?'Forecast replays your '+fc.days+' recorded '+(fc.days==1?'day':'days')+' hour by hour (recent days and the same weekday count more), 400 simulated runs; the band holds 8 of 10, with rare extreme days softly capped. A typical day uses '+f1(fc.typical_total)+' %.'+(fc.days<7?' Gets sharper as more days are recorded.':''):
         (w.period>=86400?'Straight-line projection until one full day is recorded; then it forecasts from your own pattern.':'Straight-line projection.'))+'</p></section>';
   }
   const others=(a.windows||[]).filter(x=>x!==w),bals=a.balances||[],br=KEYS.length&&w;
