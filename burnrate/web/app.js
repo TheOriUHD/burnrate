@@ -60,7 +60,7 @@ function route(){
   if(!S.session||!S.session.logged_in)return;
   clearTimeout(S.timer);clearInterval(S.tick);S.nav=(S.nav||0)+1;hideTip();
   const h=location.hash.replace(/^#\/?/,'').split('/');
-  if(h[0]==='a'&&h[1]){if(h[2]==='reset'||h[2]==='week')try{localStorage.setItem('br-view-'+(+h[1]),h[2])}catch(e){}return accountPage(+h[1])}
+  if(h[0]==='a'&&h[1]){if(h[2]==='reset'||h[2]==='week')(S.view=S.view||{})[+h[1]]=h[2];return accountPage(+h[1])}
   if(h[0]==='settings')return settingsPage().then(()=>{if(h[1]==='add')addAccount(h[2]||null)});
   return overviewPage(h[0]==='p'?h[1]:null);
 }
@@ -353,7 +353,7 @@ async function accountPage(id){
   if(!a.connected)h+='<div class="banner">'+ICON.crit+'<div>This account is not connected. <a href="#/settings">Connect it in Settings</a>.</div></div>';
   else if(a.error&&a.limited)h+='<div class="note" style="margin:0 0 14px">'+esc(a.error)+' Last sample '+ago(a.last_ok)+'.</div>';
   else if(a.error)h+='<div class="banner">'+ICON.crit+'<div>Polling fails since '+fmtT(a.error_at)+': '+esc(a.error)+' · <a href="#/settings">Settings</a></div></div>';
-  const RV=a.reset_view,vkey='br-view-'+id;let mode='week';try{mode=localStorage.getItem(vkey)||'week'}catch(e){}
+  const RV=a.reset_view,mode=(S.view||{})[id]||'reset';
   const pw=w,RM=!!(RV&&mode==='reset');
   {const w=RM?RV:pw;
   if(w&&w.pct!=null){
@@ -396,7 +396,7 @@ async function accountPage(id){
   h+='<footer><span>'+(a.samples||0)+' samples · every '+Math.round((a.interval||300)/60)+' min'+(a.last_ok?' · last '+fmtT(a.last_ok):'')+'</span><span><a href="#/settings">Settings</a></span></footer>';
   $('app').innerHTML=h;
   wireResets(a);
-  document.querySelectorAll('.viewtog button').forEach(b=>b.onclick=()=>{if(b.disabled)return;try{localStorage.setItem(vkey,b.dataset.v)}catch(e){}accountPage(id)});
+  document.querySelectorAll('.viewtog button').forEach(b=>b.onclick=()=>{if(b.disabled)return;(S.view=S.view||{})[id]=b.dataset.v;accountPage(id)});
   $('pollb').onclick=async()=>{$('pollb').disabled=true;try{const r=await api('/api/accounts/'+id+'/poll',{});toast(r.error?'Poll failed: '+r.error:'Updated',!!r.error)}catch(e){toast(e.message,true)}accountPage(id)};
   if(vw&&vw.start&&vw.burn)burn($('burn'),vw,Math.floor(Date.now()/1000));
   if(br){const rows=KEYS.map(k=>[k,NAMES[k],(a.breakdown_now||{})[k]]);
