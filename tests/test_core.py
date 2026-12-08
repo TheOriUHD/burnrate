@@ -200,6 +200,23 @@ class Engine(unittest.TestCase):
             engine.store(cls.aid, {"windows": [{"id": "week", "label": "Weekly", "pct": v, "resets": reset, "period": 7 * 86400,
                                                 "primary": True}]}, ts)
 
+    def test_rate_limit_backoff(self):
+        from unittest import mock
+        engine.status.pop(self.aid, None)
+        core.save_creds(self.aid, {"access_token": "x"})
+        err = core.HttpError(429, '{"error":"rate_limit_error"}', "https://api.anthropic.com/x", retry_after=None)
+        with mock.patch.object(REGISTRY["claude"], "fetch", side_effect=err) as f:
+            engine.poll(self.aid)
+            s = engine.st(self.aid)
+            self.assertTrue(s["limited"])
+            self.assertTrue(s["error"].startswith("Rate limited by api.anthropic.com"))
+            self.assertGreaterEqual(s["next"] - core.now(), 590)
+            engine.poll_now(self.aid)                       # "Poll now" during the pause doesn't ask again
+            self.assertEqual(f.call_count, 1)
+        v = engine._account_view(engine.account(self.aid))
+        self.assertTrue(v["limited"])
+        engine.status.pop(self.aid, None)
+
     def test_view_and_forecast(self):
         v = engine.account_view(engine.account(self.aid), full=True)
         w = v["windows"][0]

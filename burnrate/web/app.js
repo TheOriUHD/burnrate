@@ -90,6 +90,7 @@ function firstRun(){
 function prim(a){return (a.windows||[]).find(w=>w.id===a.primary)||(a.windows||[])[0]}
 function statusOf(a){
   if(!a.connected)return ['err','not connected'];
+  if(a.error&&a.limited)return ['stale','paused · '+ago(a.last_ok)];
   if(a.error)return ['err','failing'];
   if(!a.last_ok)return ['stale','waiting'];
   if(Date.now()/1000-a.last_ok>3*(a.interval||300)+60)return ['stale',ago(a.last_ok)];
@@ -201,6 +202,7 @@ function card(a){
   const b0=(a.balances||[])[0];
   if(w||b0)h+=sparkSVG(w?w.spark:b0.spark,a,w?null:(v=>amount(v,b0.currency)));
   if(!a.connected)h+='<div class="err-line">'+ICON.crit+'<span>Not connected. Open Settings to sign in.</span></div>';
+  else if(a.error&&a.limited)h+='<div class="sub" style="margin-top:8px">'+esc(a.error.split('.')[0])+'.</div>';
   else if(a.error)h+='<div class="err-line">'+ICON.crit+'<span>'+esc(a.error.slice(0,180))+'</span></div>';
   else if(!a.windows.length&&!a.balances.length)h+='<div class="sub">Waiting for the first sample…</div>';
   return h+'</article>';
@@ -372,6 +374,7 @@ async function accountPage(id){
     '<a class="back" href="#/">'+ICON.back+'All accounts</a><div class="acchead">'+mono(a,'lg')+'<div><h1>'+esc(a.label)+'</h1><span class="sub">'+esc(a.provider_name)+(a.plan?' · '+esc(a.plan):'')+
     ' · <span class="dot '+(dot==='live'?'':dot)+'" style="display:inline-block"></span> '+esc(stxt)+(a.official?'':' · <span title="Read from the provider\'s internal endpoint; it may change without notice.">unofficial source</span>')+'</span></div></div>';
   if(!a.connected)h+='<div class="banner">'+ICON.crit+'<div>This account is not connected. <a href="#/settings">Connect it in Settings</a>.</div></div>';
+  else if(a.error&&a.limited)h+='<div class="note" style="margin:0 0 14px">'+esc(a.error)+' Last sample '+ago(a.last_ok)+'.</div>';
   else if(a.error)h+='<div class="banner">'+ICON.crit+'<div>Polling fails since '+fmtT(a.error_at)+': '+esc(a.error)+' · <a href="#/settings">Settings</a></div></div>';
   if(w&&w.pct!=null){
     const fc=w.forecast,lvl=w.level||'good';

@@ -12,6 +12,7 @@ _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="poll")
 _busy = set()
 _busy_lock = threading.Lock()
 NET_RETRY_AFTER = 60   # seconds until the next try after a network error
+LIMITED_BACKOFF = (600, 1200, 3600)   # after a 429: 10, 20, then 60 min (or the provider's Retry-After if longer)
 NET_RETRIES = 5        # quick tries before the normal backoff takes over
 
 
@@ -30,7 +31,7 @@ def account(aid):
 
 def st(aid):
     return status.setdefault(aid, {"last_ok": None, "last_try": None, "error": None, "error_at": None, "fails": 0,
-                                   "next": 0})
+                                   "next": 0, "limited": False})
 
 
 def load_status():
@@ -41,6 +42,13 @@ def load_status():
             s = st(r["account"])
             if not s["last_ok"] or r["ts"] > s["last_ok"]:
                 s.update(error=r["msg"], error_at=r["ts"])
+                if r["msg"].startswith("Rate limited") or "HTTP 429" in r["msg"]:    # still pausing after a restart
+                    s.update(limited=True, next=r["ts"] + LIMITED_BACKOFF[0])
+    # a restart doesn't poll what is fresh anyway: hammering after deploys is what gets you rate limited
+    iv = int(core.setting("interval"))
+    for aid, s in status.items():
+        if s["last_ok"] and not s["error"]:
+            s["next"] = max(s["next"], s["last_ok"] + iv)
 
 
 def log_error(aid, msg):
@@ -94,7 +102,17 @@ def poll(aid):
         if not isinstance(snap, dict) or not (snap.get("windows") or snap.get("balances")):
             raise RuntimeError("the provider answered, but without any limit or balance (format changed?)")
         store(aid, snap)
-        s.update(last_ok=core.now(), error=None, fails=0)
+        s.update(last_ok=core.now(), error=None, fails=0, limited=False, limit_hits=0)
+    except core.HttpError as e:
+        if e.code != 429:
+            log_error(aid, f"{type(e).__name__}: {e}")
+        else:
+            n = min(s.get("limit_hits", 0), len(LIMITED_BACKOFF) - 1)
+            wait = max(LIMITED_BACKOFF[n], min(e.retry_after or 0, 6 * 3600))
+            s["limit_hits"] = s.get("limit_hits", 0) + 1
+            when = datetime.fromtimestamp(core.now() + wait, core.tz()).strftime("%H:%M")
+            log_error(aid, f"Rate limited by {e.host}: retrying at {when}. Showing the last good sample until then.")
+            s.update(limited=True, limited_until=core.now() + wait)
     except Exception as e:
         # DNS failures, refused or reset connections and timeouts: the network is not up yet (after a power
         # cut everything starts at once) or blipped. HTTP errors are answers from the provider and back off.
@@ -104,7 +122,9 @@ def poll(aid):
             traceback.print_exc()
     finally:
         base = int(row.get("interval") if row and row.get("interval") else core.setting("interval"))
-        if net_error and s["fails"] <= NET_RETRIES:
+        if s.get("limited") and s.get("limited_until"):
+            s["next"] = s.pop("limited_until")
+        elif net_error and s["fails"] <= NET_RETRIES:
             s["next"] = core.now() + min(NET_RETRY_AFTER, base)
         else:
             s["next"] = core.now() + base * (min(2 ** s["fails"], 12) if s["fails"] else 1)
@@ -113,8 +133,12 @@ def poll(aid):
 
 
 def poll_now(aid):
-    """Poll right away (blocking, used after connecting an account)."""
-    st(aid)["next"] = 0
+    """Poll right away (blocking, used after connecting an account). Not while a provider's rate limit pauses
+    the account: asking again only makes the pause longer."""
+    s = st(aid)
+    if s.get("limited") and s.get("next", 0) > core.now():
+        return
+    s["next"] = 0
     poll(aid)
 
 
@@ -432,6 +456,7 @@ def _account_view(a, full=False, now=None):
          "mono": (prov.mono or prov.name[:1]) if prov else "?", "official": prov.official if prov else False,
          "category": prov.category if prov else "?", "connected": bool(core.creds(aid)),
          "last_ok": s["last_ok"], "last_try": s["last_try"], "error": s["error"], "error_at": s["error_at"],
+         "limited": bool(s.get("limited")), "next_poll": s.get("next"),
          "interval": a.get("interval") or core.setting("interval"), "sample_ts": ts, "first_ts": first_sample(aid)}
     if not snap:
         v.update(windows=[], balances=[], plan=None)

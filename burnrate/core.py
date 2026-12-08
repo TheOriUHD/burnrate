@@ -128,11 +128,13 @@ def save_creds(account_id, value):
 
 # ---------------------------------------------------------------- http client
 class HttpError(Exception):
-    def __init__(self, code, body, url=""):
+    def __init__(self, code, body, url="", retry_after=None):
         host = urllib.parse.urlparse(url).netloc
         super().__init__(f"HTTP {code} from {host}: {redact(body)[:240]}")
         self.code = code
         self.body = body
+        self.host = host
+        self.retry_after = retry_after          # seconds, from a Retry-After header
 
 
 def redact(s):
@@ -160,7 +162,12 @@ def http(method, url, body=None, headers=None, form=None, timeout=30, raw=False)
                 return b
             return json.loads(b or b"{}")
     except urllib.error.HTTPError as e:
-        raise HttpError(e.code, e.read().decode(errors="replace"), url) from None
+        ra = None
+        try:
+            ra = int(float(e.headers.get("Retry-After"))) if e.headers.get("Retry-After") else None
+        except (TypeError, ValueError):
+            pass
+        raise HttpError(e.code, e.read().decode(errors="replace"), url, ra) from None
     except json.JSONDecodeError:
         raise RuntimeError(f"{urllib.parse.urlparse(url).netloc} did not answer with JSON (format changed, or a login page?)")
 
