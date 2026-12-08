@@ -101,8 +101,10 @@ def parse_grants(ce):
             out.append({"title": g.get("label") or "Limit reset", "expires": core.iso_ts(g.get("ends_at")),
                         "granted": core.iso_ts(g.get("starts_at")), "window": win, "clears": clears,
                         "usable_now": bool(g.get("usable_now")), "kind": g.get("type"),
-                        "what": "weekly limit back to 0" if "seven_day" in clears else
-                                "5-hour limit back to 0" if "five_hour" in clears else ", ".join(clears)})
+                        "what": "resets the weekly limit" if "seven_day" in clears else
+                                "resets the 5-hour limit" if "five_hour" in clears else
+                                "resets the Fable limit" if "fable" in (g.get("label") or "").lower() else
+                                "resets a model limit"})
     return out
 _profiles = {}     # account id -> (fetched at, profile)
 

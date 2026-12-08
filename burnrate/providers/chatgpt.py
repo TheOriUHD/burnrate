@@ -111,7 +111,7 @@ class ChatGPT(Provider):
         if rows is None:
             rows = [{} for _ in range(count)]
         return [{"title": c.get("title") or "Limit reset", "expires": core.iso_ts(c.get("expires_at")),
-                 "granted": core.iso_ts(c.get("granted_at")), "what": "all Codex limits back to 0",
+                 "granted": core.iso_ts(c.get("granted_at")), "what": "resets all Codex limits",
                  "usable_now": bool(usable)} for c in rows]
 
 

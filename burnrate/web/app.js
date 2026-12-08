@@ -196,9 +196,9 @@ function card(a){
     h+='<div><div class="bigamt num">'+amount(b.amount,b.currency)+'</div><div class="facts"><span>'+esc(b.label)+(b.kind==='spent'?' (spent)':'')+'</span>'+sub.map(x=>'<span><b>'+esc(x)+'</b></span>').join('')+'</div></div>'}
   const rest=(a.windows||[]).filter(x=>x!==w),rbal=w?(a.balances||[]):(a.balances||[]).slice(1);
   if(rest.length||rbal.length)h+='<div class="wins">'+rest.slice(0,4).map(winRow).join('')+rbal.slice(0,3).map(balRow).join('')+'</div>';
-  if((a.resets||[]).length){const r=a.resets[0],n=a.resets.length;
-    h+='<div class="rline">'+ICON.refresh+'<span><b>'+n+' limit reset'+(n>1?'s':'')+'</b>'+(r.expires?' · next expires in <b>'+until(r.expires)+'</b>':'')+
-      (r.plan&&r.plan.per_day!=null?' · needs '+f1(r.plan.per_day)+' %/day':'')+'</span></div>'}
+  if((a.resets||[]).length){const t=resetTarget(a,w),r=a.resets[0],n=a.resets.length;
+    h+='<div class="rline">'+ICON.refresh+'<span>'+(t?'Reset expires in <b>'+until(t.expires||t.plan.deadline)+'</b> · burn <b>'+f1(t.plan.per_day)+' %/day</b> to use it':
+      '<b>'+n+' reset'+(n>1?'s':'')+'</b>'+(r.expires?' · next expires in <b>'+until(r.expires)+'</b>':''))+'</span></div>'}
   const b0=(a.balances||[])[0];
   if(w||b0)h+=sparkSVG(w?w.spark:b0.spark,a,w?null:(v=>amount(v,b0.currency)));
   if(!a.connected)h+='<div class="err-line">'+ICON.crit+'<span>Not connected. Open Settings to sign in.</span></div>';
@@ -261,6 +261,12 @@ function burn(box,w,now){
       el('circle',{cx:X(w.resets),cy:Y(pv),r:4.5,fill:'var(--surface)',stroke:'var(--use)','stroke-width':2},s);
       const t=el('text',{x:X(w.resets)+10,y:Y(pv)+4},s);t.textContent='→ '+Math.round(w.projected)+'%';t.style.fill='var(--t1)';
       if(fc){const r=el('text',{x:X(w.resets)+10,y:Y(pv)+20},s);r.textContent=Math.round(fc.p10)+'–'+Math.round(fc.p90)+'%'}}
+    const rt=w._reset;
+    if(rt&&rt.plan.deadline<=w.resets+60){const p=rt.plan,x2=X(Math.min(p.deadline,w.resets));
+      el('line',{x1:X(last[0]),y1:Y(last[1]),x2:x2,y2:Y(100),stroke:'var(--good)','stroke-width':2},s);
+      el('rect',{x:x2-5,y:Y(100)-5,width:10,height:10,transform:`rotate(45 ${x2} ${Y(100)})`,fill:'var(--surface)',stroke:'var(--good)','stroke-width':2},s);
+      const right=x2<W-R-170,lt=el('text',{x:right?x2+12:x2-12,y:Y(100)+18,'text-anchor':right?'start':'end'},s);
+      lt.textContent='reset expires '+dt(p.deadline,{weekday:'short',hour:'2-digit',minute:'2-digit'});lt.style.fill='var(--good)'}
     el('circle',{cx:X(last[0]),cy:Y(last[1]),r:5.5,fill:'var(--use)',stroke:'var(--surface)','stroke-width':2.5},s);
   }
   el('line',{x1:X(now),x2:X(now),y1:T,y2:T+P,stroke:'var(--t2)','stroke-width':1},s);
@@ -299,44 +305,18 @@ function peaks(box,data,now){
     hover(el('rect',{x:L+i*bw,y:T,width:bw,height:P,fill:'transparent'},s),()=>'<b>Window until '+fmtT(d[0])+'</b><br>Peak: '+pc(d[1])+(cur?' (running)':''))});
   box.replaceChildren(s);
 }
-/* ---------- limit resets: when each one pays off ---------- */
-const FIT={easy:['good','fits your normal use'],busy:['warn','a busy stretch'],hard:['crit','well above your normal use']};
+/* ---------- limit resets ---------- */
+// the reset that pays off in the current window of w: burn to 100 % by its deadline to use it
+function resetTarget(a,w){return w&&(a.resets||[]).find(r=>r.window===w.id&&r.plan&&r.plan.current&&r.plan.need>0)}
 function resetsCard(a){
   const rs=a.resets||[];
-  const manualOk=a.connected;
-  if(!rs.length&&!manualOk)return '';
-  const now=Date.now()/1000;
-  const end=Math.max(now+86400,...rs.map(r=>Math.max(r.expires||0,r.plan?r.plan.deadline:0)));
-  const X=t=>Math.min(100,Math.max(0,(t-now)/(end-now)*100));
+  if(!rs.length&&!a.connected)return '';
   const D=t=>dt(t,{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
-  const rows=rs.map((r,i)=>{
-    const p=r.plan,w=(a.windows||[]).find(x=>x.id===r.window);
-    let txt='',chip='';
-    if(!w)txt='Clears a limit this account doesn\'t report right now.';
-    else if(!p)txt='Expires before a window it could help in.';
-    else{
-      const lim=esc((w.label||'limit').toLowerCase());
-      txt=(p.current?'Worth it if you use the remaining <b>'+f1(p.need)+' %</b> of the '+lim+' limit':'Best chance: the window from <b>'+D(p.start)+'</b>, using the full <b>100 %</b> of the '+lim+' limit')+
-        ' by <b>'+D(p.deadline)+'</b>'+(p.deadline_is_expiry?' (when it expires)':' (when the window resets anyway)')+
-        ': <b>'+f1(p.per_day)+' %/day</b> for '+(p.days<1?Math.round(p.days*24)+' h':f1(p.days)+' days')+(p.typical?', a normal day is '+f1(p.typical)+' %':'')+'.';
-      if(p.on_course)chip='<span class="chip good">'+ICON.good+'on course to hit the limit anyway</span>';
-      else if(p.fit)chip='<span class="chip '+FIT[p.fit][0]+'">'+ICON[FIT[p.fit][0]]+FIT[p.fit][1]+'</span>';
-    }
-    // timeline: window boundaries, the stretch to max out, the expiry
-    let tl='<div class="rtl" aria-hidden="true">';
-    if(w&&w.resets&&w.period)for(let t=w.resets;t<end;t+=w.period)tl+='<i class="wb" style="left:'+X(t)+'%" title="window resets '+esc(D(t))+'"></i>';
-    if(p)tl+='<b class="need '+(p.fit||'')+'" style="left:'+X(p.start)+'%;width:'+Math.max(1,X(p.deadline)-X(p.start))+'%"></b>';
-    if(r.expires)tl+='<s style="left:'+X(r.expires)+'%"></s>';
-    tl+='</div><div class="rax"><span>now</span><span>'+esc(D(end))+'</span></div>';
-    return '<div class="rrow"><div class="rhead"><b>'+esc(r.title)+'</b><span class="sub">'+esc(r.what||'')+
-      (r.expires?' · expires '+esc(D(r.expires))+' (in '+until(r.expires)+')':' · no expiry')+(r.usable_now?' · usable now':'')+'</span>'+
-      (r.manual?'<button class="btn2 sm" data-rm="'+i+'">Remove</button>':'')+'</div>'+tl+'<p>'+txt+' '+chip+'</p></div>'});
-  return '<section class="card" id="resets"><div class="head"><div><p class="eyebrow">Limit resets</p><h2>'+
-    (rs.length?rs.length+' reset'+(rs.length>1?'s':'')+' to use before they expire':'No limit resets')+'</h2></div>'+
-    '<div class="legend"><span><i class="wbk"></i>window resets</span><span><i style="background:var(--use)"></i>max it out here</span><span><i class="exk"></i>expires</span></div></div>'+
-    rows.join('')+
-    '<p class="sub" style="margin:12px 0 0">A reset only pays off if you reach the limit before it resets by itself. Burnrate picks the window where that is easiest before each reset expires.'+
-    (manualOk?' <button class="link" id="addreset">Add a reset by hand</button>':'')+'</p></section>';
+  return '<section class="card" id="resets"><p class="eyebrow">Limit resets</p><h2>'+(rs.length?rs.length+' available':'None')+'</h2>'+
+    (rs.length?'<div class="rlist">'+rs.map((r,i)=>'<div class="ritem"><div><b>'+esc(r.title)+'</b><span>'+esc(r.what||'')+'</span></div>'+
+      '<div class="rexp">'+(r.expires?'<b>'+until(r.expires)+'</b><span>'+esc(D(r.expires))+'</span>':'<b>no expiry</b>')+'</div>'+
+      (r.manual?'<button class="btn2 sm" data-rm="'+i+'">Remove</button>':'')+'</div>').join('')+'</div>':'')+
+    (a.connected?'<p class="sub" style="margin:10px 0 0"><button class="link" id="addreset">Add a reset by hand</button></p>':'')+'</section>';
 }
 function wireResets(a){
   const manual=(a.resets||[]).filter(r=>r.manual).map(r=>({expires:r.expires}));
@@ -376,6 +356,7 @@ async function accountPage(id){
   if(!a.connected)h+='<div class="banner">'+ICON.crit+'<div>This account is not connected. <a href="#/settings">Connect it in Settings</a>.</div></div>';
   else if(a.error&&a.limited)h+='<div class="note" style="margin:0 0 14px">'+esc(a.error)+' Last sample '+ago(a.last_ok)+'.</div>';
   else if(a.error)h+='<div class="banner">'+ICON.crit+'<div>Polling fails since '+fmtT(a.error_at)+': '+esc(a.error)+' · <a href="#/settings">Settings</a></div></div>';
+  const rt=resetTarget(a,w);if(w)w._reset=rt;
   if(w&&w.pct!=null){
     const fc=w.forecast,lvl=w.level||'good';
     h+='<section class="card hero"><div class="ring">'+ringSVG(300,w,22,5)+'<div class="center"><div class="pct num">'+Math.round(w.pct)+'<small>%</small></div><div class="lbl">of the '+esc(w.label.toLowerCase())+' limit</div></div></div><div>'+
@@ -384,10 +365,11 @@ async function accountPage(id){
       '<p class="story">'+story(w)+'</p><div class="tiles">'+
       '<div class="tile"><div class="k">Resets in</div><div class="v num" id="countdown">'+(w.resets?'':'–')+'</div></div>'+
       '<div class="tile"><div class="k">'+(fc?'Forecast at reset':'At this pace')+'</div><div class="v num">'+(w.projected!=null?Math.round(w.projected)+'<small>%'+(fc?' · '+Math.round(fc.p10)+'–'+Math.round(fc.p90):'')+'</small>':'–')+'</div></div>'+
-      '<div class="tile"><div class="k">Budget / day left</div><div class="v num">'+(w.per_day_left!=null?f1(w.per_day_left)+'<small>%/day</small>':'–')+'</div></div>'+
+      (rt?'<div class="tile reset" title="Burn the remaining '+f1(rt.plan.need)+' % by '+esc(fmtT(rt.plan.deadline))+' to use your limit reset before it expires"><div class="k">To use your reset</div><div class="v num">'+f1(rt.plan.per_day)+'<small>%/day · until '+esc(dt(rt.plan.deadline,{weekday:'short'}))+'</small></div></div>':
+       '<div class="tile"><div class="k">Budget / day left</div><div class="v num">'+(w.per_day_left!=null?f1(w.per_day_left)+'<small>%/day</small>':'–')+'</div></div>')+
       '<div class="tile"><div class="k">Used today</div><div class="v num">'+f1(w.today)+'<small>%</small></div></div></div></div></section>';
     if(w.start&&w.burn)h+='<section class="card"><div class="head"><div><p class="eyebrow">Burn-up</p><h2>'+esc(periodWord(w).replace(/^./,c=>c.toUpperCase()))+' so far</h2></div>'+
-      '<div class="legend"><span><i style="background:var(--use)"></i>used</span><span><i class="dash"></i>even pace</span><span><i class="dots"></i>'+(fc?'forecast':'projection')+'</span>'+(fc?'<span><i class="band"></i>likely range</span>':'')+'</div></div><div id="burn"></div>'+
+      '<div class="legend"><span><i style="background:var(--use)"></i>used</span><span><i class="dash"></i>even pace</span><span><i class="dots"></i>'+(fc?'forecast':'projection')+'</span>'+(fc?'<span><i class="band"></i>likely range</span>':'')+(rt?'<span><i style="background:var(--good)"></i>to use your reset</span>':'')+'</div></div><div id="burn"></div>'+
       '<p class="sub" style="margin:10px 0 0">'+(fc?'Forecast replays your '+fc.days+' recorded '+(fc.days==1?'day':'days')+' hour by hour (recent days and the same weekday count more), 400 simulated runs; the band holds 8 of 10, with rare extreme days softly capped. A typical day uses '+f1(fc.typical_total)+' %.'+(fc.days<7?' Gets sharper as more days are recorded.':''):
         (w.period>=86400?'Straight-line projection until one full day is recorded; then it forecasts from your own pattern.':'Straight-line projection.'))+'</p></section>';
   }
