@@ -154,8 +154,85 @@ def poller():
                 last_prune = time.time()
         except Exception:
             traceback.print_exc()
+        try:
+            auto_use_resets()
+        except Exception:
+            traceback.print_exc()
         wake.wait(15)
         wake.clear()
+
+
+AUTO_LEAD_DEFAULT = 10      # minutes before the expiry a reset is used automatically
+AUTO_FINAL = {"reset", "already_used", "not_limited", "cooldown", "ineligible", "unavailable"}
+
+
+def auto_opts(options):
+    o = (options or {}).get("auto_use") or {}
+    lead = o.get("lead_min")
+    lead = int(lead) if isinstance(lead, (int, float)) and 1 <= lead <= 24 * 60 else AUTO_LEAD_DEFAULT
+    return {"enabled": bool(o.get("enabled")), "lead_min": lead}
+
+
+def claims(aid):
+    """Automatic uses of limit resets for this account: [{grant_id, expires, request_id, at, result, ...}]."""
+    v = core.setting(f"auto_claims:{aid}")
+    return v if isinstance(v, list) else []
+
+
+def _save_claims(aid, rows):
+    core.set_setting(f"auto_claims:{aid}", rows[-50:])
+
+
+def auto_use_resets(now=None):
+    """Spend a limit reset shortly before it expires (it would be lost anyway): only for accounts where auto-use
+    is switched on, only resets the provider can use (grant id known), one per grant and expiry, never earlier
+    than lead_min before the expiry and only when the limit it clears has something to give back."""
+    if core.setting("demo"):
+        return
+    now = now or core.now()
+    for a in accounts(enabled_only=True):
+        prov = REGISTRY.get(a["provider"])
+        ao = auto_opts(json.loads(a["options"] or "{}"))
+        if not ao["enabled"] or not prov or not hasattr(prov, "use_reset"):
+            continue
+        ts, snap = latest(a["id"])
+        if not snap:
+            continue
+        pct = {w["id"]: w.get("pct") for w in snap.get("windows") or []}
+        done = claims(a["id"])
+        seen = set()
+        for r in snap.get("resets") or []:
+            gid, exp = r.get("grant_id"), r.get("expires")
+            if not gid or not exp or (gid, exp) in seen:
+                continue
+            seen.add((gid, exp))
+            if not exp - ao["lead_min"] * 60 <= now < exp - 15:
+                continue
+            c = next((c for c in done if c["grant_id"] == gid and c["expires"] == exp), None)
+            if c and (c.get("result") in AUTO_FINAL or now - c.get("tried", 0) < 60 or c.get("tries", 0) >= 6):
+                continue
+            used = pct.get(r.get("window"))
+            if used is not None and used <= 0:
+                continue                                       # nothing to give back
+            if not c:
+                c = {"grant_id": gid, "expires": exp, "title": r.get("title"), "window": r.get("window"),
+                     "request_id": "br_" + core.secrets.token_urlsafe(16), "tries": 0}
+                done.append(c)
+            c.update(tried=now, tries=c["tries"] + 1, used_before=used)
+            _save_claims(a["id"], done)
+            try:
+                res = prov.use_reset(Account(a, core.creds(a["id"])), gid, c["request_id"])
+                c.update(result=str(res.get("result") or "unavailable"), reason=res.get("reason"), at=now,
+                         resets_left=res.get("resets_left"))
+            except core.HttpError as e:
+                c.update(result="error", reason=f"HTTP {e.code}: {core.redact(e.body)[:160]}", at=now)
+            except Exception as e:
+                c.update(result="error", reason=core.redact(str(e))[:200], at=now)
+            _save_claims(a["id"], done)
+            core.log(f"account {a['id']}: auto-used limit reset {gid} ({r.get('title')}): {c['result']}"
+                     + (f" ({c['reason']})" if c.get("reason") else ""))
+            st(a["id"])["next"] = 0                            # read the cleared limit right away
+            wake.set()
 
 
 def prune():
@@ -507,6 +584,8 @@ def _account_view(a, full=False, now=None):
     v["balances"] = [analyse_balance(b, now, aid, z) for b in snap.get("balances") or []]
     pw = next((w for w in v["windows"] if w.get("primary")), v["windows"][0] if v["windows"] else None)
     v["primary"] = pw["id"] if pw else None
+    v["auto_use"] = dict(auto_opts(v["options"]), supported=bool(prov and hasattr(prov, "use_reset")))
+    v["auto_claims"] = claims(aid)[-10:]
     credits = (snap.get("resets") or []) + manual_resets(v["options"])
     if credits:
         byid = {w["id"]: w for w in v["windows"]}

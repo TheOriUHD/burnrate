@@ -226,6 +226,36 @@ class Engine(unittest.TestCase):
         self.assertTrue(v["limited"])
         engine.status.pop(self.aid, None)
 
+    def test_auto_use_resets(self):
+        from unittest import mock
+        import json as J
+        aid, now = self.aid, core.now()
+        ts, snap = engine.latest(aid)
+        wid = snap["windows"][0]["id"]
+        exp = now + 5 * 60
+        snap2 = dict(snap, resets=[{"title": "R", "expires": exp, "grant_id": "g1", "window": wid},
+                                   {"title": "R", "expires": exp, "grant_id": "g1", "window": wid},
+                                   {"title": "Later", "expires": now + 86400, "grant_id": "g2", "window": wid}])
+        engine.store(aid, snap2, ts + 1)
+        core.save_creds(aid, {"access_token": "x"})
+        use = mock.Mock(return_value={"result": "reset", "resets_left": 0})
+        with mock.patch.object(REGISTRY["claude"], "use_reset", use, create=True):
+            engine.auto_use_resets(now)                                   # off by default
+            self.assertEqual(use.call_count, 0)
+            with core.db() as c:
+                c.execute("UPDATE accounts SET options=? WHERE id=?", (J.dumps({"auto_use": {"enabled": True, "lead_min": 10}}), aid))
+            engine.auto_use_resets(now)
+            engine.auto_use_resets(now + 120)                             # one claim per grant and expiry
+            self.assertEqual(use.call_count, 1)
+            self.assertEqual(use.call_args[0][1], "g1")
+            v = engine._account_view(engine.account(aid))
+            self.assertEqual(v["auto_claims"][-1]["result"], "reset")
+            self.assertEqual(v["auto_use"], {"enabled": True, "lead_min": 10, "supported": True})
+        with core.db() as c:
+            c.execute("UPDATE accounts SET options='{}' WHERE id=?", (aid,))
+            c.execute("DELETE FROM snapshots WHERE account=? AND ts=?", (aid, ts + 1))
+        core.set_setting(f"auto_claims:{aid}", [])
+
     def test_view_and_forecast(self):
         v = engine.account_view(engine.account(self.aid), full=True)
         w = v["windows"][0]

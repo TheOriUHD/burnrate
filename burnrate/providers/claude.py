@@ -1,5 +1,5 @@
 """Claude.ai subscriptions (Pro, Max, Team, Enterprise, ...) via the endpoint Claude Code's /usage uses (unofficial)."""
-import time
+import re, time
 from .. import core
 from .base import Provider, OAuthPaste, Fields, Field, window, balance, HOUR, WEEK
 
@@ -65,6 +65,19 @@ class Claude(Provider):
         _grants[acct.id] = (time.time(), rows)
         return rows
 
+    def use_reset(self, acct, grant_id, request_id):
+        """Spend one limit reset: the same request Claude Code's /reset sends. Only called by the auto-use
+        scheduler, never while reading. request_id makes a retry of the same claim idempotent."""
+        if not re.fullmatch(r"[a-z0-9_-]{1,40}", grant_id or "") or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id):
+            raise ValueError("malformed grant or request id")
+        org = ((self.profile(acct) or {}).get("organization") or {}).get("uuid")
+        if not org:
+            raise RuntimeError("no organization in the profile; cannot use a reset")
+        d = self.get(acct, f"https://api.anthropic.com/api/organizations/{org}/reset_rate_limits", method="POST",
+                     headers=CLI_HEADERS, body={"program": "cedar_ember", "grant_id": grant_id, "request_id": request_id})
+        _grants.pop(acct.id, None)
+        return d if isinstance(d, dict) else {"result": "unavailable"}
+
     def profile(self, acct):
         """Plan from /api/oauth/profile (what Claude Code reads), at most every 6 h; never fails the usage poll."""
         hit = _profiles.get(acct.id)
@@ -99,6 +112,8 @@ def parse_grants(ce):
             win = "lim_" + "".join(ch for ch in name.replace("seven_day_", "").lower() if ch.isalnum()) + "weekly"
         for _ in range(max(0, int(core.num(g.get("resets_left")) or 0))):
             out.append({"title": g.get("label") or "Limit reset", "expires": core.iso_ts(g.get("ends_at")),
+                        "grant_id": g.get("id") if isinstance(g.get("id"), str) else None,
+                        "requires_limit": bool(g.get("use_requires_limit")),
                         "granted": core.iso_ts(g.get("starts_at")), "window": win, "clears": clears,
                         "usable_now": bool(g.get("usable_now")), "kind": g.get("type"),
                         "what": "resets the weekly limit" if "seven_day" in clears else

@@ -306,8 +306,15 @@ function resetsCard(a){
   const rs=a.resets||[];
   if(!rs.length&&!a.connected)return '';
   const D=t=>dt(t,{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
-  return '<section class="card" id="resets"><p class="eyebrow">Limit resets</p><h2>'+(rs.length?rs.length+' available':'None')+'</h2>'+
-    (rs.length?'<div class="rlist">'+rs.map((r,i)=>'<div class="ritem"><div><b>'+esc(r.title)+'</b><span>'+esc(r.what||'')+'</span></div>'+
+  const au=a.auto_use||{},cl=a.auto_claims||[];
+  const RES={reset:'limit cleared',already_used:'already used',not_limited:'not used: the limit must be reached first',cooldown:'not used: cooldown',ineligible:'not used: not eligible',unavailable:'not used: unavailable',rate_limited:'rate limited, retrying',error:'failed, retrying'};
+  const auto=r=>{if(!r.grant_id||!r.expires)return '';const c=cl.find(c=>c.grant_id===r.grant_id&&c.expires===r.expires);
+    if(c)return '<span class="rauto'+(c.result==='reset'?' ok':'')+'">Auto-use '+esc(fmtT(c.at||c.tried))+': '+esc(RES[c.result]||c.result||'pending')+(c.reason&&c.result!=='reset'?' ('+esc(c.reason)+')':'')+'</span>';
+    return au.enabled?'<span class="rauto">Used automatically '+esc(dt(r.expires-au.lead_min*60,{weekday:'short',hour:'2-digit',minute:'2-digit'}))+' if anything is used by then</span>':''};
+  const ctl=au.supported?'<div class="autouse"><label><input type="checkbox" id="au_on"'+(au.enabled?' checked':'')+'> Use a reset automatically just before it expires</label>'+
+    '<label class="sub"><input type="number" id="au_min" min="1" max="1440" value="'+(au.lead_min||10)+'"'+(au.enabled?'':' disabled')+'> minutes before the expiry</label></div>':'';
+  return '<section class="card" id="resets"><p class="eyebrow">Limit resets</p><h2>'+(rs.length?rs.length+' available':'None')+'</h2>'+ctl+
+    (rs.length?'<div class="rlist">'+rs.map((r,i)=>'<div class="ritem"><div><b>'+esc(r.title)+'</b><span>'+esc(r.what||'')+'</span>'+auto(r)+'</div>'+
       '<div class="rexp">'+(r.expires?'<b>'+until(r.expires)+'</b><span>'+esc(D(r.expires))+'</span>':'<b>no expiry</b>')+'</div>'+
       (r.manual?'<button class="btn2 sm" data-rm="'+i+'">Remove</button>':'')+'</div>').join('')+'</div>':'')+
     (a.connected?'<p class="sub" style="margin:10px 0 0"><button class="link" id="addreset">Add a reset by hand</button></p>':'')+'</section>';
@@ -315,6 +322,10 @@ function resetsCard(a){
 function wireResets(a){
   const manual=(a.resets||[]).filter(r=>r.manual).map(r=>({expires:r.expires}));
   const save=async list=>{try{await api('/api/accounts/'+a.id+'/resets',{resets:list});toast('Saved');route()}catch(e){toast(e.message,true)}};
+  const sv=async()=>{const on=$('au_on').checked,m=+$('au_min').value;
+    if(!(m>=1&&m<=1440))return toast('Minutes must be 1–1440',true);
+    try{await api('/api/accounts/'+a.id+'/autouse',{enabled:on,lead_min:Math.round(m)});toast(on?'Auto-use on, '+Math.round(m)+' min before the expiry':'Auto-use off');route()}catch(e){toast(e.message,true)}};
+  if($('au_on')){$('au_on').onchange=sv;$('au_min').onchange=sv}
   const ad=$('addreset');
   if(ad)ad.onclick=()=>{const v=prompt('Expiry date of the reset (YYYY-MM-DD), empty if it never expires:');if(v===null)return;
     let e=null;if(v.trim()){const d=new Date(v.trim()+'T23:59:00');if(isNaN(d))return toast('Not a date',true);e=Math.floor(d/1000)}

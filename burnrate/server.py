@@ -87,9 +87,10 @@ def test_and_save(provider, creds, label, options, account_id=None):
     with core.db() as c:
         if account_id:
             old = c.execute("SELECT options FROM accounts WHERE id=?", (account_id,)).fetchone()
-            keep = (json.loads(old[0] or "{}") if old else {}).get("manual_resets")
-            if keep:                                   # resets entered by hand survive a reconnect
-                options = dict(options, manual_resets=keep)
+            prev = json.loads(old[0] or "{}") if old else {}
+            for k in ("manual_resets", "auto_use"):        # survive a reconnect
+                if prev.get(k):
+                    options = dict(options, **{k: prev[k]})
             c.execute("UPDATE accounts SET options=? WHERE id=?", (json.dumps(options), account_id))
             aid = account_id
         else:
@@ -248,7 +249,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, sorted((pv.describe() for pv in REGISTRY.values()),
                                              key=lambda d: (d["category"] != "subscription", d["name"].lower())))
             if p == "/api/settings":
-                s = core.all_settings()
+                s = {k: v for k, v in core.all_settings().items() if not k.startswith("auto_claims:")}
                 s["api_token"] = bool(core.get_secret("app:api_token"))
                 s["auth"] = core.AUTH
                 s["data_dir"] = core.DATA
@@ -346,13 +347,25 @@ class H(BaseHTTPRequestHandler):
                         c.execute("UPDATE accounts SET interval=? WHERE id=?", (iv, aid))
                     if "options" in b:
                         prov = REGISTRY[a["provider"]]
-                        c.execute("UPDATE accounts SET options=? WHERE id=?", (json.dumps(clean_options(prov, b["options"])), aid))
+                        prev = json.loads(a["options"] or "{}")
+                        opts = clean_options(prov, b["options"])
+                        opts.update({k: prev[k] for k in ("manual_resets", "auto_use") if prev.get(k)})
+                        c.execute("UPDATE accounts SET options=? WHERE id=?", (json.dumps(opts), aid))
                 return {"ok": True}
             if act == "poll":
                 engine.poll_now(aid)
                 return {"ok": True, "error": engine.st(aid)["error"]}
             if act == "disconnect":
                 core.save_creds(aid, None)
+                return {"ok": True}
+            if act == "autouse":                       # {"enabled": bool, "lead_min": 1-1440}
+                lead = b.get("lead_min", engine.AUTO_LEAD_DEFAULT)
+                if not isinstance(lead, (int, float)) or not 1 <= lead <= 24 * 60:
+                    raise ValueError("minutes before the expiry must be 1-1440")
+                opts = json.loads(a["options"] or "{}")
+                opts["auto_use"] = {"enabled": bool(b.get("enabled")), "lead_min": int(lead)}
+                with core.db() as c:
+                    c.execute("UPDATE accounts SET options=? WHERE id=?", (json.dumps(opts), aid))
                 return {"ok": True}
             if act == "resets":                        # limit resets entered by hand: [{"expires": unix ts | null}]
                 rows = []
