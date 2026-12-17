@@ -11,7 +11,7 @@ A provider turns stored credentials into a normalized *snapshot*:
 Each provider offers one or more auth methods (API key fields, OAuth with a pasted code, device flow).
 Add a provider: create a module in this package with a `Provider` subclass and list it in __init__.py.
 """
-import json, secrets, time, urllib.parse
+import json, secrets, threading, time, urllib.parse
 from .. import core
 
 
@@ -154,7 +154,13 @@ class OAuthPaste(Auth):
             body["client_secret"] = self.client_secret
         if getattr(self, "refresh_scope", None):
             body["scope"] = self.refresh_scope
-        d = core.http("POST", self.token_url, form=body) if self.token_form else core.http("POST", self.token_url, body)
+        try:
+            d = core.http("POST", self.token_url, form=body) if self.token_form else core.http("POST", self.token_url, body)
+        except core.HttpError as e:
+            if e.code in (400, 401) and "invalid_grant" in (e.body or ""):
+                raise RuntimeError("Signed out: the provider ended this login (refresh token expired or revoked). "
+                                   "Sign in again in Settings.") from None
+            raise
         return self.token_creds(d, c)
 
 
@@ -199,6 +205,21 @@ class DeviceFlow(Auth):
 
 
 # ---------------------------------------------------------------- provider
+_refresh_locks, _refresh_guard = {}, threading.Lock()
+
+
+def refresh_lock(aid):
+    """One token refresh per account at a time: refresh tokens rotate, so two threads refreshing with the same
+    one (a poll and an auto-use, say) can make the provider revoke the login."""
+    with _refresh_guard:
+        return _refresh_locks.setdefault(aid, threading.Lock())
+
+
+def stored_creds(acct):
+    """The account's credentials as saved now (fresher than acct.creds if another thread refreshed)."""
+    return (core.creds(acct.id) if acct.id and getattr(acct, "persistent", True) else None) or acct.creds
+
+
 class Account:
     """What a provider's fetch() gets: the account row, its credentials and a way to save refreshed ones."""
 
@@ -239,11 +260,15 @@ class Provider:
 
     def bearer(self, acct):
         """Access token, refreshed first when it expires within 5 minutes (OAuth auths)."""
-        c = acct.creds
         au = self.auth_for(acct)
-        exp = c.get("expires_at")
-        if exp and exp - time.time() < 300 and c.get("refresh_token") and hasattr(au, "refresh"):
-            acct.save(au.refresh(c))
+        exp = acct.creds.get("expires_at")
+        if exp and exp - time.time() < 300 and acct.creds.get("refresh_token") and hasattr(au, "refresh"):
+            with refresh_lock(acct.id):
+                c = stored_creds(acct)                         # another thread may have refreshed
+                if (c.get("expires_at") or 0) - time.time() < 300:
+                    acct.save(au.refresh(c))
+                else:
+                    acct.creds = c
         tok = acct.creds.get("access_token") or acct.creds.get("key") or acct.creds.get("token")
         if not tok:
             raise RuntimeError("no credentials stored for this account: reconnect it in Settings")
@@ -259,7 +284,12 @@ class Provider:
         except core.HttpError as e:
             au = self.auth_for(acct)
             if e.code == 401 and retry and acct.creds.get("refresh_token") and hasattr(au, "refresh"):
-                acct.save(au.refresh(acct.creds))
+                with refresh_lock(acct.id):
+                    c = stored_creds(acct)
+                    if c.get("access_token") == tok:              # nobody refreshed meanwhile
+                        acct.save(au.refresh(c))
+                    else:
+                        acct.creds = c
                 return self.get(acct, url, headers, auth_header, retry=False, **kw)
             if e.code in (401, 403):
                 raise RuntimeError(f"not authorized ({e.code}): the key/login may be wrong, expired or lack access. "

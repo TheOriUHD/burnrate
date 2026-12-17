@@ -72,6 +72,7 @@ def init_auth():
 # ---------------------------------------------------------------- helpers
 class TempAccount(Account):
     """Used while testing new credentials: saving refreshed tokens only updates memory."""
+    persistent = False
 
     def save(self, new):
         self.creds = new

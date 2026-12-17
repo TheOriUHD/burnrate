@@ -140,6 +140,15 @@ class Parsers(unittest.TestCase):
             out = REGISTRY["mistral"].fetch(acct)
         self.assertEqual(out["plan"], "Pro")
 
+    def test_refresh_expired_is_signed_out(self):
+        from unittest import mock
+        from burnrate.providers.claude import ClaudeOAuth
+        err = core.HttpError(400, '{"error": "invalid_grant", "error_description": "Refresh token expired"}', "https://platform.claude.com/v1/oauth/token")
+        with mock.patch.object(core, "http", side_effect=err):
+            with self.assertRaises(RuntimeError) as cm:
+                ClaudeOAuth().refresh({"refresh_token": "r"})
+        self.assertIn("Sign in again", str(cm.exception))
+
     def test_reset_verdict(self):
         self.assertEqual(engine.reset_verdict(100, 10), ("Limit reached, use your reset", "good"))
         self.assertEqual(engine.reset_verdict(20, -41)[1], "warn")
